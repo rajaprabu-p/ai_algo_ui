@@ -1477,17 +1477,16 @@
             rows.push(['Session', (ses.restarted ? 'restarted at ' : 'started late at ') + ses.late.join(', ') +
               (ses.starts.length > 1 ? ' (sessions ' + ses.starts.join(', ') + ')' : ''), 'today-warn']);
           }
-          const p = s.open_position;
-          if(p){
+          const openRow = (label, p) => {
+            if(!p) return [label, 'no position', 'today-muted'];
             let text = p.side + ' ' + p.symbol + ' @ ' + Number(p.entry).toFixed(2);
             if(p.ltp !== undefined){
               text += ' → ' + Number(p.ltp).toFixed(2) + ' (' + (p.unrealized_points >= 0 ? '+' : '') +
                       Number(p.unrealized_points).toFixed(2) + ' pts, ' + todayRs(p.unrealized_rs) + ')';
             }
-            rows.push(['Open', text, p.unrealized_rs < 0 ? 'today-bad' : 'today-ok']);
-          } else {
-            rows.push(['Open', 'no position', 'today-muted']);
-          }
+            return [label, text, p.unrealized_rs < 0 ? 'today-bad' : 'today-ok'];
+          };
+          rows.push(openRow('Open', s.open_position));
           // One trade on two lines: "09:27 PE 164.55 → 09:34 138.95" (entry time/price → exit time/price),
           // then "-1664 Rs (reason)". Trades read from the log have no entry time; they show the exit time only.
           const tradeItem = t => ['', (t.entry_time ? t.entry_time + ' ' : '') + t.side + ' ' + Number(t.entry).toFixed(2) +
@@ -1509,6 +1508,21 @@
                         bt.total_rs > 0 ? 'today-ok' : (bt.total_rs < 0 ? 'today-bad' : 'today-muted')]});
           } else {
             rows.push(['Backtest', 'not run for today yet', 'today-muted']);
+          }
+          // LIVE_ORDER session (live_<name>): real orders. Open position and P&L only when it ran today.
+          const lv = s.live;
+          if(lv){
+            const ranToday = lv.running || lv.open_position || (lv.trade_count || 0) > 0;
+            rows.push(['Live', lv.running ? 'Running (LIVE_ORDER)' : 'Not running',
+                       lv.running ? 'today-warn' : 'today-muted']);
+            if(ranToday){
+              rows.push(openRow('Live open', lv.open_position));
+              const lvItems = (lv.trades || []).map(tradeItem);
+              if(lv.stopped_by) lvItems.push(['Stopped by', lv.stopped_by, 'today-muted']);
+              rows.push({fold: 'live-' + name, items: lvItems,
+                summary: ['Live P&L', todayRs(lv.total_rs) + ' · Trades: ' + (lv.trade_count || 0),
+                          lv.total_rs > 0 ? 'today-ok' : (lv.total_rs < 0 ? 'today-bad' : 'today-muted')]});
+            }
           }
           cards.push(todayCard(name + (todayLabel ? ' · ' + todayLabel : ''), rows));
         });

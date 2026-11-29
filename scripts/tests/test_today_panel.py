@@ -294,6 +294,33 @@ class TodayEndpointTests(unittest.TestCase):
         for key in ("date", "token", "autostart", "strategies", "download", "parity"):
             self.assertIn(key, j)
         self.assertEqual(set(j["strategies"]), {"v28", "v30"})
+        for s in j["strategies"].values():
+            self.assertIn("live", s)
+
+    def test_live_session_summary_reads_only_live_order_logs(self):
+        import tempfile
+        from unittest import mock
+        today = webapp.datetime.now(webapp.IST).date().isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = os.path.join(tmp, "livetrade_run_live_v30.txt")
+            with mock.patch.object(webapp, "LOGS_DIR", tmp), \
+                    mock.patch.object(webapp, "pid_path_for", return_value=os.path.join(tmp, "none.pid")), \
+                    mock.patch.object(webapp, "get_active_log_path", return_value=log_path):
+                # no live log today -> not running, nothing to show
+                empty = webapp.today_session_summary("live_v30", "v30", today, "live")
+                self.assertEqual((empty["running"], empty["trade_count"], empty["open_position"]), (False, 0, None))
+                # a LIVE_ORDER log -> its trades and open position
+                with open(log_path, "w", encoding="utf-8") as f:
+                    f.write("=== starting: python -u v30.py --mode LIVE_ORDER ===\n"
+                            + LOG.replace(TODAY, today).replace("PAPERTRADE_LIVE", "LIVE_ORDER"))
+                live = webapp.today_session_summary("live_v30", "v30", today, "live")
+                self.assertEqual(live["log_mode"], "LIVE_ORDER")
+                self.assertEqual(live["trade_count"], 1)
+                self.assertEqual(live["open_position"]["symbol"], "NIFTY26N1725000PE")
+                # a paper log under the live name is not live trading
+                with open(log_path, "w", encoding="utf-8") as f:
+                    f.write("=== starting: python -u v30.py --mode PAPERTRADE_LIVE ===\n" + LOG.replace(TODAY, today))
+                self.assertEqual(webapp.today_session_summary("live_v30", "v30", today, "live")["trade_count"], 0)
 
     def test_session_health(self):
         import tempfile

@@ -2277,35 +2277,50 @@ def api_market_nifty_chart():
     return jsonify(payload)
 
 
+def today_session_summary(proc_name: str, variant: str, today: str, source: str) -> dict:
+    """Running state, open position and today's trades of one paper or live session for a Today card.
+
+    proc_name is the runner name (v30 for paper, live_v30 for LIVE_ORDER); variant names the
+    result Excel files (v30 for both); source picks papertrade_* or livetrade_* Excel files.
+    """
+    running = False
+    try:
+        with open(pid_path_for(proc_name), "r", encoding="utf-8") as f:
+            pid = int(f.read().strip() or 0)
+        running = bool(pid) and is_pid_running(pid)
+    except Exception:
+        pass
+    log_path = get_active_log_path(proc_name)
+    summary = {"trades": [], "trade_count": 0, "open_position": None, "realized_rs": 0.0,
+               "unrealized_rs": 0.0, "total_rs": 0.0, "stopped_by": ""}
+    log_mode = ""
+    try:
+        if log_path and os.path.exists(log_path) and datetime.fromtimestamp(os.path.getmtime(log_path), IST).date().isoformat() == today:
+            tail = _read_tail(log_path)
+            log_mode = log_run_mode(tail)
+            # The runner's log holds whatever was run last from this panel. Only a paper/live
+            # session describes today's trading; a backtest run must not show up here.
+            wanted = {"LIVE_ORDER"} if source == "live" else {"PAPERTRADE_LIVE", "LIVE_ORDER"}
+            if log_mode in wanted:
+                summary = parse_strategy_log_today(tail, today)
+    except Exception:
+        pass
+    summary = merge_today_paper_excel(summary, today_paper_trades(LOGS_DIR, variant, today, source=source))
+    return {"running": running, "mode": read_mode(proc_name) if running else "", "log_mode": log_mode, **summary}
+
+
 @app.route("/api/today")
 def api_today():
     today = datetime.now(IST).date().isoformat()
 
     strategies = {}
     for name in TODAY_STRATEGIES:
-        pid, running = 0, False
+        strategies[name] = today_session_summary(name, name, today, "paper")
         try:
-            with open(pid_path_for(name), "r", encoding="utf-8") as f:
-                pid = int(f.read().strip() or 0)
-            running = bool(pid) and is_pid_running(pid)
+            # The LIVE_ORDER session runs as live_<name> (dashboard button and live auto-start).
+            strategies[name]["live"] = today_session_summary(f"live_{name}", name, today, "live")
         except Exception:
-            pass
-        log_path = get_active_log_path(name)
-        summary = {"trades": [], "trade_count": 0, "open_position": None, "realized_rs": 0.0,
-                   "unrealized_rs": 0.0, "total_rs": 0.0, "stopped_by": ""}
-        log_mode = ""
-        try:
-            if os.path.exists(log_path) and datetime.fromtimestamp(os.path.getmtime(log_path), IST).date().isoformat() == today:
-                tail = _read_tail(log_path)
-                log_mode = log_run_mode(tail)
-                # The runner's log holds whatever was run last from this panel. Only a paper/live
-                # session describes today's trading; a backtest run must not show up here.
-                if log_mode in {"PAPERTRADE_LIVE", "LIVE_ORDER"}:
-                    summary = parse_strategy_log_today(tail, today)
-        except Exception:
-            pass
-        summary = merge_today_paper_excel(summary, today_paper_trades(LOGS_DIR, name, today))
-        strategies[name] = {"running": running, "mode": read_mode(name) if running else "", "log_mode": log_mode, **summary}
+            strategies[name]["live"] = None
         try:
             strategies[name]["backtest"] = today_backtest_summary(LOGS_DIR, name, today)
         except Exception:
