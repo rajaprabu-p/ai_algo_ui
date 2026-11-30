@@ -1005,7 +1005,7 @@ class BrokerStopFollowsTrailingTests(StrategyTestCase):
     def test_raises_the_trigger_once_per_level(self):
         for m in self.each_module():
             kite = self.FakeKite()
-            with mock.patch("builtins.print"):
+            with mock.patch("builtins.print"), mock.patch.object(m, "ENABLE_MARKET_PROTECTION", False):
                 up = m.raise_broker_stop(kite, self.entry(), 200.0, 211.9)
                 self.assertEqual(kite.modified, [{"variety": "regular", "order_id": "SL-1", "order_type": "SL-M", "trigger_price": 200.0}])
                 self.assertEqual((up["emergency_sl_trigger_price"], up["broker_stop_modify_count"], up["broker_stop_raised"]),
@@ -1016,6 +1016,18 @@ class BrokerStopFollowsTrailingTests(StrategyTestCase):
                 self.assertEqual(m.raise_broker_stop(kite, e, 205.0, 204.0), {})        # at/above the price: no
                 self.assertEqual(m.raise_broker_stop(kite, self.entry(emergency_sl_order_status="COMPLETE"), 200.0, 211.9), {})
                 self.assertEqual(len(kite.modified), 1)
+
+    def test_change_sends_market_protection(self):
+        # 30 Nov 2026: Zerodha rejected the SL-M change ("SL-M blocked for F&O ... with market
+        # protection enabled") because modify_order did not send market_protection.
+        for m in self.each_module():
+            kite = self.FakeKite()
+            with mock.patch("builtins.print"), mock.patch.object(m, "ENABLE_MARKET_PROTECTION", True), \
+                    mock.patch.object(m, "LIVE_ORDER_MARKET_PROTECTION", -1):
+                up = m.raise_broker_stop(kite, self.entry(), 200.0, 211.9)
+            self.assertEqual(kite.modified, [{"variety": "regular", "order_id": "SL-1", "order_type": "SL-M",
+                                              "trigger_price": 200.0, "market_protection": -1}])
+            self.assertEqual(up["emergency_sl_trigger_price"], 200.0)
 
     def test_failed_change_is_not_retried_at_the_same_level(self):
         for m in self.each_module():

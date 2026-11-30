@@ -1069,7 +1069,11 @@ def raise_broker_stop(kite: KiteConnect, entry: Dict, stop_price: float, ltp: fl
             return {"emergency_sl_order_id": new_id, "emergency_sl_order_status": "TRIGGER PENDING",
                     "emergency_sl_trigger_price": desired, "broker_stop_modify_count": 0,
                     "broker_stop_raised": True, "broker_stop_failed_trigger": 0.0}
-        kite.modify_order(variety=LIVE_ORDER_VARIETY, order_id=order_id, order_type="SL-M", trigger_price=desired)
+        modify_params = dict(variety=LIVE_ORDER_VARIETY, order_id=order_id, order_type="SL-M", trigger_price=desired)
+        if ENABLE_MARKET_PROTECTION:
+            # The exchange rejects SL-M changes on F&O without market protection (seen 30 Nov 2026).
+            modify_params["market_protection"] = safe_int(LIVE_ORDER_MARKET_PROTECTION, -1)
+        kite.modify_order(**modify_params)
         print(f"[BROKER STOP] {symbol}: trigger {current:.2f} -> {desired:.2f} (order {order_id})")
         return {"emergency_sl_trigger_price": desired, "broker_stop_modify_count": count + 1,
                 "broker_stop_raised": True, "broker_stop_failed_trigger": 0.0}
