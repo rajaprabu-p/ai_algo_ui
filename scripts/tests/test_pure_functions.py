@@ -453,6 +453,22 @@ class SymbolHelperTests(StrategyTestCase):
             self.assertEqual(m.safe_int("12.9"), 12)
             self.assertEqual(m.safe_int(None, 4), 4)
 
+    def test_backtest_opening_spot_is_first_open_not_last_close(self):
+        # 30 Nov 2026: the backtest started from the 15:29 close (25971 -> 25950 strike)
+        # while live started at the open (25766); the first entry traded another strike.
+        spot = pd.DataFrame({
+            "ts": pd.to_datetime(["2026-11-30 09:16", "2026-11-30 09:15", "2026-11-30 15:29"]).tz_localize("Asia/Kolkata"),
+            "open": [25790.0, 25785.7, 25960.0],
+            "close": [25800.0, 25777.35, 25971.55],
+        })
+        for m in self.each_module():
+            price, ts = m.backtest_opening_spot(spot)
+            self.assertEqual((price, ts.strftime("%H:%M")), (25785.7, "09:15"))
+            no_open = spot.drop(columns=["open"])
+            self.assertEqual(m.backtest_opening_spot(no_open)[0], 25777.35)     # falls back to the close
+            with self.assertRaises(ValueError):
+                m.backtest_opening_spot(pd.DataFrame())
+
 
 class ExpirySelectionTests(StrategyTestCase):
     """Expiry choice on an expiry day (TRADE_SAME_DAY_EXPIRY)."""

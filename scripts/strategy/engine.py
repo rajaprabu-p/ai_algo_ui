@@ -1419,6 +1419,26 @@ def option_expiry_cutoff(trade_day):
     return trade_day
 
 
+def backtest_opening_spot(spot: pd.DataFrame):
+    """Spot price a backtest starts its strike from: the day's first candle open.
+
+    Live picks its first strike at the open (09:15) and follows spot from there with
+    the switch hysteresis. Starting the backtest from the day's last close used a
+    price not known in the morning and could leave it on another strike than live.
+    """
+    if spot is None or spot.empty:
+        raise ValueError("No spot history available for the opening strike")
+    frame = spot.sort_values("ts", kind="stable") if "ts" in spot.columns else spot
+    for column in ("open", "close"):
+        if column in frame.columns:
+            valid = frame.dropna(subset=[column])
+            valid = valid[pd.to_numeric(valid[column], errors="coerce") > 0]
+            if not valid.empty:
+                first = valid.iloc[0]
+                return float(first[column]), first.get("ts")
+    raise ValueError("No valid opening spot price")
+
+
 def select_spot_reference_from_history(spot: pd.DataFrame, trade_date: str, reference: str = "09:15"):
     """Resolve a deterministic spot reference from historical candles."""
     if spot is None or spot.empty or "close" not in spot.columns:
@@ -7227,17 +7247,23 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
             last_pe_symbol = local_pe_symbol
             last_pe_prev_close = None
 
+        # Backtest, flat, before entries open: still follow the strike (as live does
+        # from 09:15) so the first entry trades the strike live would hold. Only the
+        # strike refresh below runs for these candles; no entry is evaluated.
+        strike_tracking_only = False
         if ts < effective_tracking_start:
             if (not in_position and ts >= tracking_start
                     and effective_tracking_start.strftime("%H:%M") == GAP_DELAY_ENTRY_TIME):
                 note_entry_check(ts, f"[ENTRY CHECK] {ts.strftime('%H:%M')} -> WAIT gap delay, "
                                      f"entries start {GAP_DELAY_ENTRY_TIME}")
-            continue
+            if run_mode != "BACKTEST" or in_position:
+                continue
+            strike_tracking_only = True
         # Apply the same MTF candle-eligibility guard in every mode.
         # resample_to_5m() timestamps MTF candles at their completed-candle time;
         # do not evaluate a row before that timestamp.
         mtf_ts = row.get("mtf_ts")
-        if pd.notna(mtf_ts) and ts < mtf_ts:
+        if not strike_tracking_only and pd.notna(mtf_ts) and ts < mtf_ts:
             continue
 
         day.loc[i, "realized_mtm_rs"] = realized_mtm_rs
@@ -7369,6 +7395,11 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
                     # for the newly selected option symbols. Re-read it so the
                     # signal uses the active symbol's price, not the stale row.
                     row = day.iloc[i]
+
+            if strike_tracking_only:
+                last_ce_prev_close = safe_float(row.get("ce_close"), float("nan"))
+                last_pe_prev_close = safe_float(row.get("pe_close"), float("nan"))
+                continue
 
             if ts >= no_new_entry_after_ts:
                 last_ce_prev_close = safe_float(row.get("ce_close"), float("nan"))
@@ -8545,6 +8576,11 @@ def main() -> None:
                         else:
                             hist_spot_ltp = get_spot_ltp(kite, UNDERLYING_NAME)
                             hist_spot_ts = None
+                        if str(AUTO_SELECT_SPOT_REF or "").strip().lower() == "signal_close" and not spot.empty:
+                            # SIGNAL_CLOSE means "the completed candle at each entry"; the
+                            # starting strike is the open, as in live (the day's last close
+                            # was not known in the morning).
+                            hist_spot_ltp, hist_spot_ts = backtest_opening_spot(spot)
                         print(f"Auto-selecting ATM CE/PE symbols using historical spot ({AUTO_SELECT_SPOT_REF}): {hist_spot_ltp}")
                         CE_SYMBOL, PE_SYMBOL, ce_token, pe_token = auto_select_ce_pe_symbols(
                             kite,
@@ -8558,7 +8594,10 @@ def main() -> None:
                         print(f"Auto-select failed for backtest: {auto_exc}. Falling back to configured CE/PE.")
 
                 if RUN_MODE == "BACKTEST" and BACKTEST_OPTION_DATA_SOURCE == "DOWNLOADED":
-                    CE_SYMBOL, PE_SYMBOL = select_downloaded_option_symbols(spot, TRADE_DATE)
+                    _open_spot, _open_ts = backtest_opening_spot(spot)
+                    CE_SYMBOL, PE_SYMBOL = select_downloaded_option_symbols(
+                        spot, TRADE_DATE, spot_price_override=_open_spot, reference_ts_override=_open_ts
+                    )
                     print(
                         f"Using downloaded option contracts from {OPTION_DAILY_DIR}: "
                         f"CE={CE_SYMBOL}, PE={PE_SYMBOL}"
