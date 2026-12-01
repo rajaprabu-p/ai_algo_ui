@@ -711,9 +711,14 @@ class TradeChargesFillTests(StrategyTestCase):
             self.assertFalse(math.isnan(m.ensure_trade_charges(self.trade(charges_rs=float("nan")))["charges_rs"]))
             self.assertEqual(m.ensure_trade_charges(self.trade(charges_rs=12.5, net_pnl_rs=1.0))["charges_rs"], 12.5)
 
-    def test_live_order_and_incomplete_records_are_left_alone(self):
+    def test_live_order_records_get_charges(self):
+        # 1 Dec live summary showed gross P&L as "Net" because live trades had no charges.
         for m in self.each_module():
-            self.assertNotIn("charges_rs", m.ensure_trade_charges(self.trade(run_mode="LIVE_ORDER")))
+            t = m.ensure_trade_charges(self.trade(run_mode="LIVE_ORDER"))
+            self.assertEqual(t["charges_rs"], m.option_round_trip_charges(198.70, 212.35, 65)["total"])
+
+    def test_incomplete_records_are_left_alone(self):
+        for m in self.each_module():
             self.assertNotIn("charges_rs", m.ensure_trade_charges(self.trade(exit_price=0)))
 
     def test_dataframe_fill_keeps_attrs_and_sums_both_trades(self):

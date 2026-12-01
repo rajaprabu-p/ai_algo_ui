@@ -2361,10 +2361,11 @@ def ensure_trade_charges(trade: dict) -> dict:
     Backtest trades get charges when they are built; several paper exit paths (tick
     trailing exit, shutdown exit, ...) build their own records, so the first paper
     trade of a day could have no charges and the summary under-counted them.
-    LIVE_ORDER records are left alone: their P&L is from broker fills and the
-    exact charges are on the contract note.
+    LIVE_ORDER records get the same estimate from their broker fill prices (before
+    1 Dec they had none, so the live "Net P&L" was the gross figure); the exact
+    charges are on the contract note.
     """
-    if not isinstance(trade, dict) or str(trade.get("run_mode", "")).upper() == "LIVE_ORDER":
+    if not isinstance(trade, dict):
         return trade
     if pd.notna(pd.to_numeric(trade.get("charges_rs"), errors="coerce")):
         return trade
@@ -6784,16 +6785,20 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
             print(f"Trigger : {trigger_reason}")
             trade_events = live_state.get("live_trade_events") or []
             if trade_events:
-                trade_df = pd.DataFrame(trade_events)
+                trade_df = fill_missing_trade_charges(pd.DataFrame(trade_events))
                 pnl_series = pd.to_numeric(trade_df.get("pnl_rs"), errors="coerce").fillna(0.0)
                 total_trades = int(len(trade_df))
                 win_trades = int((pnl_series > 0).sum())
                 loss_or_flat = int((pnl_series <= 0).sum())
                 total_pnl_rs = float(pnl_series.sum())
+                total_charges = (float(pd.to_numeric(trade_df["charges_rs"], errors="coerce").fillna(0.0).sum())
+                                 if "charges_rs" in trade_df.columns else 0.0)
                 print(f"Total trades       : {total_trades}")
                 print(f"Winning trades     : {win_trades}")
                 print(f"Losing/flat trades : {loss_or_flat}")
-                print(f"Net P&L (Rs)       : {total_pnl_rs:.2f}")
+                print(f"Total P&L (Rs)     : {total_pnl_rs:.2f}")
+                print(f"Charges (Rs)       : {total_charges:.2f}")
+                print(f"Net P&L (Rs)       : {total_pnl_rs - total_charges:.2f}")
             else:
                 print("Total trades       : 0")
                 print("Net P&L (Rs)       : 0.00")
