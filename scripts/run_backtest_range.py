@@ -7,6 +7,10 @@ Usage:
     py run_backtest_range.py 2026-06-15 2026-06-19
     py run_backtest_range.py 2026-06-01 2026-06-12 --skip-weekends   (default: skips weekends)
     py run_backtest_range.py 2026-06-01 2026-06-12 --include-weekends
+    py run_backtest_range.py 2026-06-01 2026-06-12 --include-holidays
+
+Market holidays listed in scripts/market_holidays.txt are skipped (no candles,
+nothing to test), so the [i/N] progress counts only trading days.
 """
 
 import os
@@ -16,6 +20,40 @@ import argparse
 from datetime import date, timedelta
 
 DEFAULT_STRATEGY_SCRIPT = os.path.join("scripts", "v30_strategy_main.py")
+HOLIDAYS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "market_holidays.txt")
+
+
+def load_market_holidays(path: str = HOLIDAYS_FILE) -> dict:
+    """{date: name} from scripts/market_holidays.txt ("YYYY-MM-DD  # name"). Missing file -> {}."""
+    holidays = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for raw in fh:
+                text, _, comment = raw.partition("#")
+                text = text.strip()
+                if not text:
+                    continue
+                try:
+                    holidays[date.fromisoformat(text)] = comment.strip() or "Market holiday"
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return holidays
+
+
+def trading_dates(start: date, end: date, include_weekends: bool = False, holidays: dict = None):
+    """(dates to run, [(date, name) of skipped holidays]) for start..end."""
+    holidays = holidays or {}
+    run, skipped = [], []
+    for d in date_range(start, end):
+        if not include_weekends and d.weekday() >= 5:   # Mon=0 … Fri=4
+            continue
+        if d in holidays:
+            skipped.append((d, holidays[d]))
+            continue
+        run.append(d)
+    return run, skipped
 
 
 def date_range(start: date, end: date):
@@ -41,6 +79,8 @@ def main():
     )
     parser.add_argument("--include-weekends", action="store_true",
                         help="Also run on Saturdays and Sundays")
+    parser.add_argument("--include-holidays", action="store_true",
+                        help="Also run on dates listed in scripts/market_holidays.txt")
     args = parser.parse_args()
 
     try:
@@ -54,10 +94,12 @@ def main():
         print("[ERROR] start_date must be <= end_date")
         sys.exit(1)
 
-    dates = [
-        d for d in date_range(start, end)
-        if args.include_weekends or d.weekday() < 5   # Mon=0 … Fri=4
-    ]
+    dates, skipped_holidays = trading_dates(
+        start, end, args.include_weekends,
+        {} if args.include_holidays else load_market_holidays(),
+    )
+    for d, name in skipped_holidays:
+        print(f"[INFO] Skipping {d.isoformat()}: market holiday ({name})")
 
     if not dates:
         print("[INFO] No dates to run after filtering.")

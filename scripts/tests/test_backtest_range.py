@@ -44,3 +44,35 @@ class RangeSummaryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TradingDatesTests(unittest.TestCase):
+    """Market holidays are skipped so the [i/N] progress counts only trading days."""
+
+    def test_holidays_and_weekends_are_skipped(self):
+        from datetime import date
+        holidays = {date(2026, 11, 24): "Guru Nanak Jayanti"}
+        run, skipped = rbr.trading_dates(date(2026, 11, 21), date(2026, 11, 26), holidays=holidays)
+        # Sat 21, Sun 22 dropped as weekend; Tue 24 dropped as a holiday.
+        self.assertEqual(run, [date(2026, 11, 23), date(2026, 11, 25), date(2026, 11, 26)])
+        self.assertEqual(skipped, [(date(2026, 11, 24), "Guru Nanak Jayanti")])
+
+    def test_no_holidays_and_weekends_included(self):
+        from datetime import date
+        run, skipped = rbr.trading_dates(date(2026, 11, 21), date(2026, 11, 22), include_weekends=True)
+        self.assertEqual(run, [date(2026, 11, 21), date(2026, 11, 22)])
+        self.assertEqual(skipped, [])
+
+    def test_holiday_file_format(self):
+        import tempfile, os
+        from datetime import date
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "h.txt")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("# comment line\n\n2026-11-24  # Guru Nanak Jayanti\n2026-12-25\nnot-a-date\n")
+            self.assertEqual(rbr.load_market_holidays(path),
+                             {date(2026, 11, 24): "Guru Nanak Jayanti", date(2026, 12, 25): "Market holiday"})
+            self.assertEqual(rbr.load_market_holidays(os.path.join(tmp, "missing.txt")), {})
+
+    def test_real_holiday_file_loads(self):
+        self.assertTrue(rbr.load_market_holidays(), "scripts/market_holidays.txt should list holidays")
