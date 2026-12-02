@@ -2633,13 +2633,29 @@ def compute_performance(days: list, basis: str = "") -> dict:
                           "total": round(sum(g["pnl"] for g in gave_back), 2)}}
 
 
+ALL_SETTINGS = "__all__"   # paper/live: every settings group of the strategy together
+# Live only: v28 and v30 together. One strategy trades live per Kite account at a time,
+# so together they are the account's live history. (Paper runs both at once: not offered.)
+BOTH_VARIANTS = "both"
+
+
 def collect_performance_days(log_dir: str, source: str, variant: str, settings: str,
                              date_from: str = "", date_to: str = "") -> list:
-    """Per-day trades for one source/variant/settings group (paper sessions of a day merged)."""
+    """Per-day trades for one source/variant/settings group (paper sessions of a day merged).
+
+    settings == ALL_SETTINGS (paper/live only) takes every settings group: one session
+    runs per strategy at a time, so a day's files from a restart with other settings
+    are parts of the same day. Backtests are alternative runs of the same days, so
+    they are never mixed.
+    """
+    any_settings = settings == ALL_SETTINGS and source in {"paper", "live"}
+    both = variant == BOTH_VARIANTS and source == "live"
     by_day: dict = {}
     for name in sorted(os.listdir(log_dir)):
         info = classify_result_file(name)
-        if not info or info["source"] != source or info["variant"] != variant or info["settings"] != settings:
+        if not info or info["source"] != source or (not both and info["variant"] != variant):
+            continue
+        if not any_settings and info["settings"] != settings:
             continue
         if (date_from and info["date"] < date_from) or (date_to and info["date"] > date_to):
             continue
@@ -2656,9 +2672,13 @@ def collect_performance_days(log_dir: str, source: str, variant: str, settings: 
     for day in by_day.values():
         day.pop("_seen", None)
     if source in {"paper", "live"}:
-        starts = session_starts(log_dir, source, variant)
+        starts: dict = {}
+        for v in (sorted({info["variant"] for info in filter(None, map(classify_result_file, os.listdir(log_dir)))})
+                  if both else [variant]):
+            for day_key, times in session_starts(log_dir, source, v).items():
+                starts.setdefault(day_key, []).extend(times)
         for day in by_day.values():
-            day["sessions"] = starts.get(day["date"], [])
+            day["sessions"] = sorted(starts.get(day["date"], []))
     return list(by_day.values())
 
 
@@ -2727,8 +2747,14 @@ def api_performance():
     settings = request.args.get("settings", "")
     date_from = request.args.get("from", "") if DATE_RE.fullmatch(request.args.get("from", "") or "") else ""
     date_to = request.args.get("to", "") if DATE_RE.fullmatch(request.args.get("to", "") or "") else ""
-    candidates = [g for g in group_list if g["source"] == source and g["variant"] == variant]
-    if not any(g["settings"] == settings for g in candidates):
+    if variant == BOTH_VARIANTS and source != "live":
+        variant = "v28"
+    if variant == BOTH_VARIANTS:
+        settings = ALL_SETTINGS   # both strategies: every settings group
+    candidates = [g for g in group_list if g["source"] == source
+                  and (variant == BOTH_VARIANTS or g["variant"] == variant)]
+    all_ok = settings == ALL_SETTINGS and source in {"paper", "live"} and bool(candidates)
+    if not all_ok and not any(g["settings"] == settings for g in candidates):
         # Default: downloaded-CSV backtests first (the usual runs), then the group with the
         # most days, then the most recent.
         candidates.sort(key=lambda g: (g["settings"].endswith("(csv)"), g["days"], g["last"]), reverse=True)

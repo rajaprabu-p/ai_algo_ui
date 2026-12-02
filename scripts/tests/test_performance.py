@@ -94,6 +94,62 @@ class ComputeTests(unittest.TestCase):
 
 
 class LiveFilesTests(unittest.TestCase):
+    def test_all_settings_for_paper_and_live_only(self):
+        import shutil
+        import tempfile
+
+        import pandas as pd
+
+        tmp = tempfile.mkdtemp(prefix="perf_all_")
+        try:
+            def write(name, sheet, rows):
+                with pd.ExcelWriter(Path(tmp) / name) as xw:
+                    pd.DataFrame([{"metric": "gap_type", "value": "GAP_UP"}]).to_excel(xw, sheet_name="summary", index=False)
+                    pd.DataFrame(rows).to_excel(xw, sheet_name=sheet, index=False)
+            a = {"entry_time": "2026-10-19 10:25:00", "side": "CE", "option_symbol": "X25000CE",
+                 "exit_reason": "TRAILING_STOP_HIT", "pnl_rs": 1000.0, "pnl_points": 15.0}
+            b = {"entry_time": "2026-10-19 13:04:00", "side": "PE", "option_symbol": "X25000PE",
+                 "exit_reason": "SL_HIT", "pnl_rs": -650.0, "pnl_points": -10.0}
+            # 19 Oct: one session restarted with another stop setting at 13:00.
+            write("papertrade_19102026_102559_mtf1min_max2_sl25_v28.xlsx", "live_trade_events", [a])
+            write("papertrade_19102026_130500_mtf1min_max2_sl10_v28.xlsx", "live_trade_events", [b])
+            write("backtest_19102026_mtf1min_max2_sl25_v28_csv.xlsx", "trades", [a])
+            write("backtest_19102026_mtf1min_max2_sl10_v28_csv.xlsx", "trades", [b])
+            paper = webapp.compute_performance(webapp.collect_performance_days(tmp, "paper", "v28", webapp.ALL_SETTINGS))
+            self.assertEqual((paper["kpis"]["trades"], paper["kpis"]["net_pnl"]), (2, 350.0))
+            one = webapp.compute_performance(webapp.collect_performance_days(tmp, "paper", "v28", "mtf1min_max2_sl25"))
+            self.assertEqual(one["kpis"]["trades"], 1)
+            # Backtests are never mixed: "All" matches no backtest group.
+            self.assertEqual(webapp.collect_performance_days(tmp, "backtest", "v28", webapp.ALL_SETTINGS), [])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_live_both_strategies_combined_paper_not(self):
+        import shutil
+        import tempfile
+
+        import pandas as pd
+
+        tmp = tempfile.mkdtemp(prefix="perf_both_")
+        try:
+            def write(name, rows):
+                with pd.ExcelWriter(Path(tmp) / name) as xw:
+                    pd.DataFrame([{"metric": "gap_type", "value": "GAP_UP"}]).to_excel(xw, sheet_name="summary", index=False)
+                    pd.DataFrame(rows).to_excel(xw, sheet_name="live_trade_events", index=False)
+            v30 = {"entry_time": "2026-11-27 09:40:00", "side": "CE", "option_symbol": "X26000CE",
+                   "exit_reason": "EMERGENCY_SL_HIT", "pnl_rs": -1625.0, "pnl_points": -25.0}
+            v28 = {"entry_time": "2026-11-30 10:12:00", "side": "PE", "option_symbol": "X25600PE",
+                   "exit_reason": "TRAILING_STOP_HIT", "pnl_rs": 1300.0, "pnl_points": 20.0}
+            write("livetrade_27112026_094003_mtf5min_mfe_max2_sl25_v30.xlsx", [v30])
+            write("livetrade_30112026_101300_mtf5min_mfe_max2_sl25_v28.xlsx", [v28])
+            write("papertrade_30112026_101300_mtf5min_mfe_max2_sl25_v30.xlsx", [v30])
+            both = webapp.compute_performance(webapp.collect_performance_days(tmp, "live", webapp.BOTH_VARIANTS, webapp.ALL_SETTINGS))
+            self.assertEqual((both["kpis"]["trades"], both["kpis"]["net_pnl"], both["kpis"]["trading_days"]), (2, -325.0, 2))
+            # Paper runs both strategies at once, so "both" matches nothing there.
+            self.assertEqual(webapp.collect_performance_days(tmp, "paper", webapp.BOTH_VARIANTS, webapp.ALL_SETTINGS), [])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_live_sessions_merged_per_day(self):
         import shutil
         import tempfile

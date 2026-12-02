@@ -682,15 +682,44 @@
       return tbl;
     }
 
+    // Live, main view: a "Both (v28 + v30)" strategy option. One strategy trades live per
+    // account at a time, so together they are the whole live history. Not for paper
+    // (both run at once) or backtests, and not in the comparison views.
+    function syncBothOption(){
+      const sel = document.getElementById('variant');
+      const want = view === 'single' && document.getElementById('source').value === 'live';
+      const existing = sel.querySelector('option[value="both"]');
+      if(want && !existing) sel.appendChild(el('option', {value: 'both'}, 'Both (v28 + v30)'));
+      if(!want && existing){
+        if(sel.value === 'both') sel.value = 'v28';
+        existing.remove();
+      }
+    }
+
     function fillSettings(selected){
       const source = document.getElementById('source').value, variant = document.getElementById('variant').value;
       const sel = document.getElementById('settings');
+      if(variant === 'both'){
+        const live = groups.filter(g => g.source === source);
+        const first = live.map(g => g.first).sort()[0] || '', last = live.map(g => g.last).sort().slice(-1)[0] || '';
+        sel.replaceChildren(el('option', {value: '__all__'}, `All settings — both strategies, ${first} to ${last}`));
+        return;
+      }
       const options = groups.filter(g => g.source === source && g.variant === variant);
-      sel.replaceChildren(...options.map(g => {
+      const items = options.map(g => {
         const o = el('option', {value: g.settings}, `${g.settings} — ${g.days} day(s), ${g.first} to ${g.last}`);
         if(g.settings === selected) o.selected = true;
         return o;
-      }));
+      });
+      // Paper/live: "All settings" combines every settings group (one session runs at a time,
+      // so they never overlap). Backtests are alternative runs of the same days: no "All".
+      if((source === 'paper' || source === 'live') && options.length){
+        const first = options.map(g => g.first).sort()[0], last = options.map(g => g.last).sort().slice(-1)[0];
+        const all = el('option', {value: '__all__'}, `All settings — ${options.length} setting${options.length === 1 ? '' : 's'}, ${first} to ${last}`);
+        if(selected === '__all__') all.selected = true;
+        items.unshift(all);
+      }
+      sel.replaceChildren(...items);
     }
 
     function presetDates(){
@@ -702,6 +731,7 @@
     }
 
     async function load(keepSettings = true){
+      syncBothOption();
       if(view === 'compare') return loadCompare(keepSettings);
       if(view === 'pvb') return loadPaperVsBacktest(keepSettings);
       if(view === 'cs') return loadCompareSettings(keepSettings);
