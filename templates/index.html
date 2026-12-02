@@ -619,7 +619,9 @@
           </div>
           <div class="pnl-summary">
             <div class="pnl-chip">Rows: <span id="pnlRows">-</span></div>
-            <div class="pnl-chip">Total PnL (Rs): <span id="pnlRs">-</span></div>
+            <div class="pnl-chip" title="Sum of pnl_rs: price P&amp;L before brokerage, STT and other charges">Gross PnL (Rs): <span id="pnlRs">-</span></div>
+            <div class="pnl-chip" title="Estimated brokerage, STT, exchange and other charges">Charges (Rs): <span id="pnlCharges">-</span></div>
+            <div class="pnl-chip" title="Gross PnL minus charges: the figure the backtest range summary shows">Net PnL (Rs): <span id="pnlNet">-</span></div>
             <div class="pnl-chip">Total PnL (Pts): <span id="pnlPts">-</span></div>
             <div class="pnl-chip">Wins: <span id="pnlWins">-</span></div>
             <div class="pnl-chip">Loss/Flat: <span id="pnlLoss">-</span></div>
@@ -630,7 +632,7 @@
               <thead>
                 <tr>
                   <th>Trade Date</th>
-                  <th>Total PnL (Rs)</th>
+                  <th>Gross PnL (Rs)</th>
                   <th>Total PnL (Pts)</th>
                   <th>nifty_prev_close</th>
                   <th>nifty_open</th>
@@ -1976,12 +1978,12 @@
         if(s.rangeTotal && (s.rangeDone || !running)){
           const rs = s.rangeSummary;
           if(rs){
-            lines.push(`Range P&L: ${todayRs(rs.net)} over ${rs.days} day(s)` +
+            lines.push(`Range net P&L (after charges): ${todayRs(rs.net)} over ${rs.days} day(s)` +
                        (rs.win !== null ? ` · ${rs.win} winning / ${rs.lose} losing day(s)` : ''));
             lines.push(`Trades: ${rs.trades}`);
           } else {
             // Older logs without the runner's summary: only the days still in the log tail are counted.
-            lines.push(`Range P&L: ${todayRs(s.rangePnl)} over the last ${s.rangeDays} day(s) shown in the log` +
+            lines.push(`Range net P&L (after charges): ${todayRs(s.rangePnl)} over the last ${s.rangeDays} day(s) shown in the log` +
                        (s.rangeDays < +s.rangeTotal ? ' (see the Performance page for the full range)' : ''));
             lines.push(`Trades: ${s.rangeTrades}`);
           }
@@ -2017,7 +2019,7 @@
         let tradesLine = 'Trades: ' + (s.ended && s.totalTrades !== null ? s.totalTrades : s.trades);
         if(s.lastExit) tradesLine += ` · last exit ${s.lastExit.time} ${s.lastExit.reason} (${todayRs(s.lastExit.pnl)})`;
         lines.push(tradesLine);
-        if(inRange && s.rangeDays) lines.push(`Range so far: ${todayRs(s.rangePnl)} over ${s.rangeDays} day(s), ${s.rangeTrades} trade(s)`);
+        if(inRange && s.rangeDays) lines.push(`Range so far (net): ${todayRs(s.rangePnl)} over ${s.rangeDays} day(s), ${s.rangeTrades} trade(s)`);
 
         element.textContent = lines.join('\n');
         element.dataset.state = (s.open && !running && !isBacktest) || s.error ? 'error'
@@ -2854,6 +2856,10 @@
 
         document.getElementById('pnlRows').textContent = String(j.total_rows ?? '-');
         document.getElementById('pnlRs').textContent = Number(j.summary?.total_pnl_rs ?? 0).toFixed(2);
+        const noCharges = Number(j.summary?.files_without_charges ?? 0);
+        document.getElementById('pnlCharges').textContent = Number(j.summary?.total_charges_rs ?? 0).toFixed(2) +
+          (noCharges ? ` (${noCharges} file(s) without charges)` : '');
+        document.getElementById('pnlNet').textContent = Number(j.summary?.total_net_pnl_rs ?? j.summary?.total_pnl_rs ?? 0).toFixed(2);
         document.getElementById('pnlPts').textContent = Number(j.summary?.total_pnl_points ?? 0).toFixed(2);
         document.getElementById('pnlWins').textContent = String(j.summary?.win_trades ?? '-');
         document.getElementById('pnlLoss').textContent = String(j.summary?.loss_or_flat_trades ?? '-');
@@ -2868,9 +2874,10 @@
         infoEl.className = 'status-ok';
         const totalPnlRs = Number(j.summary?.total_pnl_rs ?? 0);
         const totalPnlPoints = Number(j.summary?.total_pnl_points ?? 0);
+        const totalNetRs = Number(j.summary?.total_net_pnl_rs ?? totalPnlRs);
         infoEl.textContent = 'Loaded trade details from ' + names.length +
-          ' file(s). Total PnL: ' + totalPnlRs.toFixed(2) +
-          ' Rs (' + totalPnlPoints.toFixed(2) + ' pts).';
+          ' file(s). Gross PnL: ' + totalPnlRs.toFixed(2) +
+          ' Rs (' + totalPnlPoints.toFixed(2) + ' pts), net after charges: ' + totalNetRs.toFixed(2) + ' Rs.';
       }
 
       async function updateGapSummaryFromBroker(){

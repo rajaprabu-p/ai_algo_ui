@@ -392,3 +392,35 @@ class TodayEndpointTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TradeDetailsGrossNetTests(unittest.TestCase):
+    """Trade details show gross, charges and net, so their total matches the range
+    summary (which is net). 40-day v28 range: gross 42360.50 - charges 4831.38 = 37529.12."""
+
+    def write(self, folder, name, rows):
+        import pandas as pd
+        pd.DataFrame(rows).to_excel(os.path.join(folder, name), sheet_name="trades", index=False)
+
+    def test_gross_charges_net_and_files_without_charges(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write(tmp, "backtest_01122026_x_v28_csv.xlsx", [
+                {"entry_time": "2026-12-01 09:25:00", "pnl_points": -25, "pnl_rs": -1625.0, "charges_rs": 60.0},
+                {"entry_time": "2026-12-01 10:25:00", "pnl_points": 25, "pnl_rs": 1625.0, "charges_rs": 80.0}])
+            self.write(tmp, "backtest_02122026_x_v28_csv.xlsx", [   # older file: no charges column
+                {"entry_time": "2026-12-02 09:39:00", "pnl_points": 10, "pnl_rs": 650.0}])
+            client = webapp.app.test_client()
+            with client.session_transaction() as s:
+                s["logged_in"] = True
+            with mock.patch.object(webapp, "LOGS_DIR", tmp):
+                one = client.post("/api/log-files/trade-details-consolidated",
+                                  json={"files": ["backtest_01122026_x_v28_csv.xlsx"]}).get_json()["summary"]
+                both = client.post("/api/log-files/trade-details-consolidated",
+                                   json={"files": ["backtest_01122026_x_v28_csv.xlsx",
+                                                   "backtest_02122026_x_v28_csv.xlsx"]}).get_json()["summary"]
+        self.assertEqual((one["total_pnl_rs"], one["total_charges_rs"], one["total_net_pnl_rs"]), (0.0, 140.0, -140.0))
+        self.assertEqual(one["files_without_charges"], 0)
+        self.assertEqual((both["total_pnl_rs"], both["total_charges_rs"], both["total_net_pnl_rs"]), (650.0, 140.0, 510.0))
+        self.assertEqual(both["files_without_charges"], 1)

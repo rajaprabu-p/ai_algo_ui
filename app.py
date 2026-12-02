@@ -3004,16 +3004,18 @@ def parse_trade_details_from_xlsx(safe_name: str, row_limit: int = 200) -> tuple
     if not os.path.exists(path) or not os.path.isfile(path):
         return {}, "File not found"
 
-    xls = pd.ExcelFile(path)
     trade_df = None
     trade_sheet = ""
-    for sheet in xls.sheet_names:
-        df = pd.read_excel(path, sheet_name=sheet)
-        cols_lower = [str(c).strip().lower() for c in df.columns]
-        if ('pnl_rs' in cols_lower) or ('pnl_points' in cols_lower):
-            trade_df = df
-            trade_sheet = sheet
-            break
+    # Close the workbook after reading: an unclosed ExcelFile kept one file handle
+    # open per request (and on Windows locked the file).
+    with pd.ExcelFile(path) as xls:
+        for sheet in xls.sheet_names:
+            df = xls.parse(sheet)
+            cols_lower = [str(c).strip().lower() for c in df.columns]
+            if ('pnl_rs' in cols_lower) or ('pnl_points' in cols_lower):
+                trade_df = df
+                trade_sheet = sheet
+                break
 
     if trade_df is None:
         return {}, "No trade sheet with pnl columns found"
@@ -3036,6 +3038,16 @@ def parse_trade_details_from_xlsx(safe_name: str, row_limit: int = 200) -> tuple
     if pnl_points_col is not None:
         pnl_points = pd.to_numeric(trade_df[pnl_points_col], errors='coerce').fillna(0.0)
         total_pnl_points = float(pnl_points.sum())
+
+    # Gross (pnl_rs) vs net (after charges): files written before charges existed have
+    # no charges_rs column, so their charges/net stay None instead of a wrong 0.
+    total_charges_rs = None
+    total_net_pnl_rs = None
+    charges_col = cols_map.get('charges_rs')
+    if pnl_rs_col is not None and charges_col is not None:
+        charges = pd.to_numeric(trade_df[charges_col], errors='coerce').fillna(0.0)
+        total_charges_rs = round(float(charges.sum()), 2)
+        total_net_pnl_rs = round(total_pnl_rs - total_charges_rs, 2)
 
     preferred_cols = [
         'entry_time', 'entry_reason', 'exit_time', 'side', 'option_symbol',
@@ -3062,6 +3074,8 @@ def parse_trade_details_from_xlsx(safe_name: str, row_limit: int = 200) -> tuple
         "summary": {
             "total_pnl_rs": total_pnl_rs,
             "total_pnl_points": total_pnl_points,
+            "total_charges_rs": total_charges_rs,
+            "total_net_pnl_rs": total_net_pnl_rs,
             "win_trades": win_trades,
             "loss_or_flat_trades": loss_or_flat,
         },
@@ -3122,6 +3136,8 @@ def api_log_files_trade_details_consolidated():
     total_pnl_points = 0.0
     win_trades = 0
     loss_or_flat = 0
+    total_charges_rs = 0.0
+    files_without_charges = 0
     all_rows = []
     file_reports = []
     market_context_list = []
@@ -3143,6 +3159,10 @@ def api_log_files_trade_details_consolidated():
             total_rows += int(payload.get('total_rows') or 0)
             total_pnl_rs += to_float(summary.get('total_pnl_rs'), 0.0)
             total_pnl_points += to_float(summary.get('total_pnl_points'), 0.0)
+            if summary.get('total_charges_rs') is None:
+                files_without_charges += 1
+            else:
+                total_charges_rs += to_float(summary.get('total_charges_rs'), 0.0)
             win_trades += int(summary.get('win_trades') or 0)
             loss_or_flat += int(summary.get('loss_or_flat_trades') or 0)
             all_rows.extend(payload.get('rows') or [])
@@ -3178,6 +3198,11 @@ def api_log_files_trade_details_consolidated():
         "summary": {
             "total_pnl_rs": total_pnl_rs,
             "total_pnl_points": total_pnl_points,
+            # Net = gross - charges. Files without a charges column count at gross;
+            # files_without_charges says how many, so the page can say so.
+            "total_charges_rs": round(total_charges_rs, 2),
+            "total_net_pnl_rs": round(total_pnl_rs - total_charges_rs, 2),
+            "files_without_charges": files_without_charges,
             "win_trades": win_trades,
             "loss_or_flat_trades": loss_or_flat,
         },
