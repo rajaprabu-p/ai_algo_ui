@@ -157,7 +157,6 @@ AUTO_SELECT_SPOT_REF = "SIGNAL_CLOSE"  # Select from the latest completed 1-minu
 AUTO_SELECT_SESSION_LOCKED = False  # Allow strike selection to follow the signal-candle close
 AUTO_SELECT_REFRESH_INTERVAL_MINUTES = 1  # Re-evaluate while flat on each completed 1-minute candle
 AUTO_SELECT_STRIKE_SWITCH_BUFFER_POINTS = 12.5  # Require this many points beyond strike midpoint before switching strikes
-AUTO_SELECT_MIN_SWITCH_INTERVAL_SECONDS = 45    # Minimum gap between strike switches in live modes
 
 # Execution mode
 RUN_MODE = _cli_args.mode if _cli_args.mode else "PAPERTRADE_LIVE"       # BACKTEST, PAPERTRADE_LIVE, or LIVE_ORDER
@@ -3693,7 +3692,6 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
         "last_history_backfill_attempt_ts": None,
         "history_backfill_received": set(),
         "history_backfill_complete": not preload_day_history,
-        "last_symbol_switch_ts": None,
         "last_entry_block_reason": "",
         "locked_trade_strike_active": False,
         "locked_ce_symbol": "",
@@ -4003,21 +4001,12 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
 
         if forced_pair is None and old_ce_token > 0 and old_pe_token > 0:
             changed = (old_ce_token != new_ce_token) or (old_pe_token != new_pe_token)
-            # POST_EXIT uses the same hysteresis as the backtest, which keeps the
-            # current strike after an exit unless spot is past the midpoint buffer.
+            # Same hysteresis as the backtest: keep the current strike unless spot is
+            # past the midpoint buffer. There is no time debounce: the periodic refresh
+            # runs once per completed candle, as the backtest does, and the old 45 s
+            # debounce (whose clock every refresh reset, even unchanged ones) could
+            # block the first candle after a POST_EXIT refresh, a switch the backtest makes.
             if changed and reason in {"PRE_ENTRY", "PERIODIC_NO_TRADE", "POST_EXIT"}:
-                now_for_switch = datetime.now(IST)
-                min_switch_seconds = max(0, safe_int(AUTO_SELECT_MIN_SWITCH_INTERVAL_SECONDS, 45))
-                last_switch_ts = live_state.get("last_symbol_switch_ts")
-                if reason != "POST_EXIT" and last_switch_ts is not None and min_switch_seconds > 0:
-                    elapsed = (now_for_switch - pd.Timestamp(last_switch_ts)).total_seconds()
-                    if elapsed < min_switch_seconds:
-                        print(
-                            f"[SYMBOL REFRESH SKIPPED] reason={reason} {_symbol_refresh_log_context()} debounce_active elapsed={elapsed:.1f}s "
-                            f"min_required={min_switch_seconds}s keeping CE={old_ce_symbol} PE={old_pe_symbol}"
-                        )
-                        return
-
                 old_strike = extract_option_strike(old_ce_symbol or old_pe_symbol)
                 new_strike = extract_option_strike(new_ce_symbol or new_pe_symbol)
                 step = max(1, safe_int(AUTO_SELECT_STRIKE_STEP, 50))
@@ -4038,7 +4027,6 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
         live_state["current_pe_symbol"] = new_pe_symbol
         live_state["current_ce_token"] = new_ce_token
         live_state["current_pe_token"] = new_pe_token
-        live_state["last_symbol_switch_ts"] = datetime.now(IST)
 
         if old_ce_token == new_ce_token and old_pe_token == new_pe_token:
             unchanged_key = f"{reason}:{new_ce_symbol}:{new_pe_symbol}"
