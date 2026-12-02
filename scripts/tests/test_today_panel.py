@@ -424,3 +424,38 @@ class TradeDetailsGrossNetTests(unittest.TestCase):
         self.assertEqual(one["files_without_charges"], 0)
         self.assertEqual((both["total_pnl_rs"], both["total_charges_rs"], both["total_net_pnl_rs"]), (650.0, 140.0, 510.0))
         self.assertEqual(both["files_without_charges"], 1)
+
+
+class ArchiveLogFilesTests(unittest.TestCase):
+    """Archive moves log files into logs/archive/, never overwrites, and skips busy files."""
+
+    def test_archive_moves_skips_busy_existing_and_bad_names(self):
+        import tempfile, time as _time
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("old.xlsx", "busy.txt", "dup.xlsx"):
+                with open(os.path.join(tmp, name), "w") as fh:
+                    fh.write(name)
+            old = _time.time() - 3600
+            os.utime(os.path.join(tmp, "old.xlsx"), (old, old))
+            os.utime(os.path.join(tmp, "dup.xlsx"), (old, old))
+            os.makedirs(os.path.join(tmp, "archive"))
+            with open(os.path.join(tmp, "archive", "dup.xlsx"), "w") as fh:
+                fh.write("already archived")
+            r = webapp.archive_log_files(["old.xlsx", "busy.txt", "dup.xlsx", "../x.txt", "missing.xlsx", "old.xlsx"], tmp)
+            self.assertEqual(r["archived"], ["old.xlsx"])
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "archive", "old.xlsx")))
+            self.assertFalse(os.path.exists(os.path.join(tmp, "old.xlsx")))
+            reasons = {x["file"]: x["msg"] for x in r["skipped"]}
+            self.assertIn("2 minutes", reasons["busy.txt"])
+            self.assertEqual(reasons["dup.xlsx"], "already in the archive")
+            self.assertEqual(reasons["../x.txt"], "invalid file name")
+            self.assertEqual(reasons["missing.xlsx"], "not found")
+            with open(os.path.join(tmp, "archive", "dup.xlsx")) as fh:
+                self.assertEqual(fh.read(), "already archived")   # not overwritten
+
+    def test_endpoint_needs_login_and_files(self):
+        self.assertEqual(webapp.app.test_client().post("/api/log-files/archive", json={"files": ["a"]}).status_code, 401)
+        client = webapp.app.test_client()
+        with client.session_transaction() as s:
+            s["logged_in"] = True
+        self.assertEqual(client.post("/api/log-files/archive", json={"files": []}).status_code, 400)

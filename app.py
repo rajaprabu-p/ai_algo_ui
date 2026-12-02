@@ -2984,6 +2984,62 @@ def api_log_files_delete():
     })
 
 
+LOG_ARCHIVE_DIRNAME = "archive"   # logs/archive/: out of the file list, Performance page and Today panel
+LOG_BUSY_SECONDS = 120            # a file written this recently may belong to a running session
+
+
+def archive_log_files(names, log_dir: str, now: float = None) -> dict:
+    """Move log files into <log_dir>/archive/. Returns {"archived": [...], "skipped": [{"file", "msg"}]}.
+
+    Only plain file names in the log folder. A file written in the last LOG_BUSY_SECONDS
+    is skipped (a running paper/live session keeps writing to it), and a file whose
+    name already exists in the archive is skipped rather than overwritten.
+    """
+    now = time.time() if now is None else now
+    archive_dir = os.path.join(log_dir, LOG_ARCHIVE_DIRNAME)
+    archived, skipped, seen = [], [], set()
+    for raw in names or []:
+        name = str(raw or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        if os.path.basename(name) != name or name in (".", ".."):
+            skipped.append({"file": name, "msg": "invalid file name"})
+            continue
+        src = os.path.join(log_dir, name)
+        if not os.path.isfile(src):
+            skipped.append({"file": name, "msg": "not found"})
+            continue
+        if now - os.path.getmtime(src) < LOG_BUSY_SECONDS:
+            skipped.append({"file": name, "msg": "written in the last 2 minutes (running session?)"})
+            continue
+        dst = os.path.join(archive_dir, name)
+        if os.path.exists(dst):
+            skipped.append({"file": name, "msg": "already in the archive"})
+            continue
+        try:
+            os.makedirs(archive_dir, exist_ok=True)
+            shutil.move(src, dst)
+            archived.append(name)
+        except OSError as e:
+            skipped.append({"file": name, "msg": str(e)})
+    return {"archived": archived, "skipped": skipped}
+
+
+@app.route('/api/log-files/archive', methods=['POST'])
+def api_log_files_archive():
+    if not session.get("logged_in"):
+        return jsonify({"ok": False, "msg": "Unauthorized"}), 401
+    files = (request.get_json() or {}).get("files")
+    if not isinstance(files, list) or not files:
+        return jsonify({"ok": False, "msg": "Provide files as a non-empty list"}), 400
+    result = archive_log_files(files, LOGS_DIR)
+    for name in result["archived"]:
+        _PERF_CACHE.pop(os.path.join(LOGS_DIR, name), None)
+    return jsonify({"ok": not result["skipped"], **result,
+                    "archive_dir": os.path.join(LOGS_DIR, LOG_ARCHIVE_DIRNAME)})
+
+
 def normalize_json_value(value):
     try:
         if pd is not None and pd.isna(value):

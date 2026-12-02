@@ -584,6 +584,7 @@
           <div class="log-files-actions">
             <button id="loadLogFiles">Refresh Log Files</button>
             <button id="deleteLogFiles">Delete Selected Logs</button>
+            <button id="archiveLogFiles" title="Move the selected files into the logs/archive folder">Archive Selected Logs</button>
             <button id="downloadLogFile">Download Selected Log</button>
             <label style="color:#475569; font-size:0.88rem; font-weight:700;">
               <input id="allLogFiles" type="checkbox" checked /> All XLSX files
@@ -2959,6 +2960,44 @@
           : 'No broker history was available in this range.';
       }
 
+      // Archive = move into logs/archive/: the files leave this list, the Performance page and
+      // the Today panel but stay on disk (move one back with FileZilla to restore it).
+      async function archiveSelectedLogFiles(){
+        const names = getSelectedLogFiles();
+        if(!names || names.length === 0){
+          showInfo('Select one or more files to archive.', false);
+          return;
+        }
+        const lines = names.slice(0, 8).map(n => '- ' + n);
+        const more = names.length > 8 ? ('\n- ... and ' + (names.length - 8) + ' more') : '';
+        if(!confirm('Archive selected log files?\n\n' + lines.join('\n') + more +
+                    '\n\nThey move to the logs/archive folder and no longer show here or on the Performance page.')){
+          showInfo('Archive cancelled.', false);
+          return;
+        }
+        const r = await fetch('/api/log-files/archive', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ files: names })
+        });
+        const j = await r.json().catch(() => ({ok:false,msg:'Invalid response'}));
+        if(!r.ok){
+          showInfo('Archive failed: ' + (j.msg || ('HTTP ' + r.status)), false);
+          return;
+        }
+        const archived = Array.isArray(j.archived) ? j.archived.length : 0;
+        const skipped = Array.isArray(j.skipped) ? j.skipped : [];
+        await loadLogFilesList();
+        await loadTradeDetailsFromSelectedLog();
+        if(skipped.length){
+          const why = skipped.slice(0, 3).map(x => x.file + ' (' + x.msg + ')').join('; ');
+          showInfo('Archived ' + archived + ' file(s); skipped ' + skipped.length + ': ' + why +
+                   (skipped.length > 3 ? '; ...' : '') + '.', false);
+          return;
+        }
+        showInfo('Archived ' + archived + ' file(s) to ' + (j.archive_dir || 'logs/archive') + '.', true);
+      }
+
       async function deleteSelectedLogFiles(){
         const names = getSelectedLogFiles();
         if(!names || names.length === 0){
@@ -3130,6 +3169,10 @@
 
       document.getElementById('deleteLogFiles').addEventListener('click', async () => {
         await deleteSelectedLogFiles();
+      });
+
+      document.getElementById('archiveLogFiles').addEventListener('click', async () => {
+        await archiveSelectedLogFiles();
       });
 
       document.getElementById('downloadLogFile').addEventListener('click', async () => {
