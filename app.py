@@ -2535,6 +2535,7 @@ def compute_performance(days: list, basis: str = "") -> dict:
     daily, equity, peak, max_dd = [], 0.0, 0.0, 0.0
     for d in days:
         pnl = round(sum(t[key] for t in d["trades"]), 2)
+        gross = round(sum(t["pnl_rs"] for t in d["trades"]), 2)
         equity = round(equity + pnl, 2)
         peak = max(peak, equity)
         drawdown = round(equity - peak, 2)
@@ -2549,6 +2550,8 @@ def compute_performance(days: list, basis: str = "") -> dict:
         } for t in sorted(d["trades"], key=lambda t: str(t.get("entry_time", "")))]
         rolling = round(pnl + sum(x["pnl"] for x in daily[-(ROLLING_DAYS - 1):]), 2)   # this day + the 9 before
         daily.append({"date": d["date"], "weekday": weekday, "pnl": pnl, "equity": equity, "drawdown": drawdown,
+                      # gross = before charges; charges only when the P&L basis is net.
+                      "gross": gross, "charges": round(gross - pnl, 2) if basis == "net" else None,
                       "rolling": rolling,
                       "trades": len(d["trades"]), "gap_type": d.get("gap_type") or "", "cpr_type": d.get("cpr_type") or "",
                       "trade_list": trade_list})
@@ -2564,7 +2567,8 @@ def compute_performance(days: list, basis: str = "") -> dict:
     gross_loss = -sum(losses)
     kpis = {
         "basis": basis, "trading_days": len(daily), "trades": len(pnls),
-        "net_pnl": round(sum(pnls), 2),
+        "net_pnl": round(sum(pnls), 2),   # the basis total: net when basis == "net", else gross
+        "gross_pnl": round(sum(t["pnl_rs"] for t in all_trades), 2),
         "win_rate": round(100.0 * len(wins) / len(pnls), 1) if pnls else 0.0,
         "profit_factor": round(sum(wins) / gross_loss, 2) if gross_loss > 0 else None,
         "avg_per_trade": round(sum(pnls) / len(pnls), 2) if pnls else 0.0,

@@ -64,6 +64,16 @@ class ComputeTests(unittest.TestCase):
         k = webapp.compute_performance(mixed)["kpis"]
         self.assertEqual((k["basis"], k["net_pnl"], k["charges"]), ("gross", 500, None))
 
+    def test_gross_charges_and_net_per_range_and_day(self):
+        # gross - charges = net, for the whole range and for each day; no charges -> None.
+        net = webapp.compute_performance([{"date": "2026-11-02", "trades": [t(300, 250), t(200, 110)]}])
+        self.assertEqual((net["kpis"]["gross_pnl"], net["kpis"]["charges"], net["kpis"]["net_pnl"]), (500, 140, 360))
+        d = net["daily"][0]
+        self.assertEqual((d["gross"], d["charges"], d["pnl"]), (500, 140, 360))
+        gross = webapp.compute_performance([{"date": "2026-11-02", "trades": [t(300, 250), t(200, None)]}])
+        self.assertEqual((gross["kpis"]["gross_pnl"], gross["kpis"]["net_pnl"]), (500, 500))
+        self.assertIsNone(gross["daily"][0]["charges"])
+
     def test_empty(self):
         r = webapp.compute_performance([])
         self.assertEqual((r["kpis"]["trades"], r["daily"]), (0, []))

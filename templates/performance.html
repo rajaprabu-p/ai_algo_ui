@@ -516,14 +516,20 @@
       return fmtRs(n);
     };
 
+    // Month buttons show gross (before charges).
+    // d.gross is missing only in results from an older server: fall back to d.pnl.
+    const dayGross = d => (d.gross === undefined || d.gross === null) ? d.pnl : d.gross;
+
     function renderCalendar(daily){
       const box = document.getElementById('calendar');
       const byMonth = new Map();
       daily.forEach(d => {
         const key = d.date.slice(0, 7);
-        if(!byMonth.has(key)) byMonth.set(key, {pnl: 0, days: 0, trades: 0, wins: 0, map: {}});
+        if(!byMonth.has(key)) byMonth.set(key, {pnl: 0, gross: 0, charges: 0, days: 0, trades: 0, wins: 0, map: {}});
         const g = byMonth.get(key);
         g.pnl += d.pnl; g.days += 1; g.trades += d.trades; g.wins += d.pnl > 0 ? 1 : 0; g.map[d.date] = d;
+        g.gross += dayGross(d);
+        g.charges = (g.charges === null || d.charges === null || d.charges === undefined) ? null : g.charges + d.charges;
       });
       const months = [...byMonth.keys()].sort();
       if(!months.includes(calMonth)) calMonth = months[months.length - 1];
@@ -540,7 +546,10 @@
         const btn = el('button', {type: 'button', class: 'cal-month' + (key === calMonth ? ' active' : ''), role: 'tab',
           'aria-selected': String(key === calMonth)});
         btn.append(`${MONTHS[mo - 1].slice(0, 3)} ${y} (${m.days})`);
-        btn.appendChild(el('span', {class: 'amt ' + (m.pnl > 0 ? 'good' : m.pnl < 0 ? 'bad' : '')}, fmtRs(m.pnl)));
+        // Gross (before charges); charges and net are in the hover text and the month summary.
+        btn.appendChild(el('span', {class: 'amt ' + (m.gross > 0 ? 'good' : m.gross < 0 ? 'bad' : '')}, fmtRs(m.gross)));
+        btn.title = `${MONTHS[mo - 1]} ${y}: gross ${fmtRs(m.gross)}` +
+          (m.charges !== null ? ` · charges ${fmtRs(-m.charges)} · net ${fmtRs(m.pnl)}` : ' (before charges)');
         btn.addEventListener('click', () => { calMonth = key; renderCalendar(daily); });
         strip.appendChild(btn);
       });
@@ -557,7 +566,9 @@
       const monthHolidays = Object.keys(holidays).filter(h => h.startsWith(calMonth + '-') && ![0, 6].includes(new Date(h + 'T00:00').getDay())).length;
       const sum = el('div', {class: 'cal-sum'},
         `${g.days} trading day(s) · ${g.trades} trade(s) · ${g.wins} winning day(s)` +
-        (monthHolidays ? ` · ${monthHolidays} market holiday${monthHolidays === 1 ? '' : 's'}` : '') + ` · month total ${fmtRs(g.pnl)}`);
+        (monthHolidays ? ` · ${monthHolidays} market holiday${monthHolidays === 1 ? '' : 's'}` : '') +
+        (g.charges === null ? ` · month total ${fmtRs(g.pnl)} (before charges)`
+          : ` · month gross ${fmtRs(g.gross)} · charges ${fmtRs(-g.charges)} · net ${fmtRs(g.pnl)}`));
 
       const head = el('div', {class: 'cal-head'});
       ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].forEach(w => head.appendChild(el('div', {}, w)));
@@ -741,8 +752,16 @@
         : k.basis === 'net'
           ? `Net of backtest slippage and charges (total charges ${fmtPlain(k.charges)}).`
           : 'Before charges: these files have no charges column (paper trading, or backtests made before charges were added).';
+      const isNet = k.basis === 'net';
       kpis.replaceChildren(
-        tile('Net P&L', fmtRs(k.net_pnl), k.net_pnl >= 0 ? 'good' : 'bad', `${k.trades} trades`),
+        // Gross − charges = net, left to right. Net only when every trade has charges;
+        // otherwise the total is before charges and says so.
+        tile('Gross P&L', fmtRs(k.gross_pnl), k.gross_pnl >= 0 ? 'good' : 'bad', 'before brokerage, STT and other charges'),
+        tile('Charges', isNet ? fmtRs(-k.charges) : '—', isNet ? 'bad' : '',
+             isNet ? `${fmtPlain(k.trades ? k.charges / k.trades : 0)} per trade`
+                   : 'not recorded for these files'),
+        tile(isNet ? 'Net P&L' : 'P&L (before charges)', fmtRs(k.net_pnl), k.net_pnl >= 0 ? 'good' : 'bad',
+             `${k.trades} trades` + (isNet ? ' · gross − charges' : '')),
         tile('Win rate', k.win_rate.toFixed(1) + '%', '', `avg win ${fmtRs(k.avg_win)} · avg loss ${fmtRs(k.avg_loss)}`),
         tile('Profit factor', k.profit_factor === null ? '—' : k.profit_factor.toFixed(2), '', 'gross wins ÷ gross losses'),
         tile('Max drawdown', fmtRs(k.max_drawdown), k.max_drawdown < 0 ? 'bad' : '', `worst day ${fmtRs(k.worst_day)}`),
@@ -794,7 +813,9 @@
       document.getElementById('daily-table').replaceChildren(table([
         {label: 'Date', value: r => r.date}, {label: 'Day', value: r => r.weekday},
         {label: 'Trades', num: true, value: r => String(r.trades)},
-        {label: 'P&L', num: true, value: r => fmtRs(r.pnl), sign: r => r.pnl},
+        {label: 'Gross', num: true, value: r => fmtRs(r.gross), sign: r => r.gross},
+        {label: 'Charges', num: true, value: r => r.charges === null || r.charges === undefined ? '—' : fmtRs(-r.charges)},
+        {label: k.basis === 'net' ? 'Net P&L' : 'P&L (before charges)', num: true, value: r => fmtRs(r.pnl), sign: r => r.pnl},
         {label: 'Equity', num: true, value: r => fmtRs(r.equity)},
         {label: 'Drawdown', num: true, value: r => fmtRs(r.drawdown), sign: r => r.drawdown},
         {label: 'Gap', value: r => r.gap_type}, {label: 'CPR', value: r => r.cpr_type},
@@ -1064,7 +1085,9 @@
       // Metrics side by side. hi = higher is better, lo = lower is better, '' = no winner.
       const pf = v => v === null ? '—' : v.toFixed(2);
       const metrics = [
-        ['Net P&L', 'net_pnl', 'hi', fmtRs], ['Trades', 'trades', '', String], ['Win rate', 'win_rate', 'hi', v => v.toFixed(1) + '%'],
+        ['Gross P&L', 'gross_pnl', 'hi', fmtRs], ['Charges', 'charges', 'lo', v => v === null || v === undefined ? '—' : fmtRs(v)],
+        [ka.basis === 'net' && kb.basis === 'net' ? 'Net P&L' : 'P&L', 'net_pnl', 'hi', fmtRs],
+        ['Trades', 'trades', '', String], ['Win rate', 'win_rate', 'hi', v => v.toFixed(1) + '%'],
         ['Profit factor', 'profit_factor', 'hi', pf], ['Avg per trade', 'avg_per_trade', 'hi', fmtRs],
         ['Max drawdown', 'max_drawdown', 'hi', fmtRs], ['Best day', 'best_day', 'hi', fmtRs], ['Worst day', 'worst_day', 'hi', fmtRs],
         ['Trading days', 'trading_days', '', String], ['Losing days', 'losing_days', 'lo', String],
