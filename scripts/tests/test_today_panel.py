@@ -296,6 +296,8 @@ class TodayEndpointTests(unittest.TestCase):
         self.assertEqual(set(j["strategies"]), {"v28", "v30"})
         for s in j["strategies"].values():
             self.assertIn("live", s)
+            # The session-health call must run (it raised NameError and was always None).
+            self.assertIsInstance(s["session"], dict)
 
     def test_live_session_summary_reads_only_live_order_logs(self):
         import tempfile

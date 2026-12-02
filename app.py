@@ -2326,8 +2326,11 @@ def api_today():
         except Exception:
             strategies[name]["backtest"] = None
         try:
+            # `running` was undefined here (NameError swallowed below), so the restart /
+            # late-start / stopped warnings never reached the Today cards.
             strategies[name]["session"] = today_session_health(
-                LOGS_DIR, name, today, running, datetime.now(IST).strftime("%H:%M"))
+                LOGS_DIR, name, today, bool(strategies[name].get("running")),
+                datetime.now(IST).strftime("%H:%M"))
         except Exception:
             strategies[name]["session"] = None
 
