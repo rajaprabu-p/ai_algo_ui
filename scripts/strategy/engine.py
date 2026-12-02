@@ -2354,6 +2354,101 @@ def paper_candle_check_stop(previous_open, side: str, candle_ts) -> float:
     return stop
 
 
+def merge_trade_high(high, high_time, price, price_time):
+    """(high, high_time) after seeing `price` at `price_time`.
+
+    high_time is when the high was first reached: it moves only when a price is
+    strictly above the current high.
+    """
+    h, p = safe_float(high, 0.0), safe_float(price, 0.0)
+    if p > h:
+        return p, price_time
+    return (h if h > 0 else p), high_time
+
+
+def fill_trade_high_fields(trade: dict) -> dict:
+    """Add how far a closed trade ran before its exit: high_points (high above
+    entry) and giveback_points (high down to exit). high_during_trade is the
+    trade's high price and high_time when it was first reached; a trade that never
+    rose above its entry has its high at the entry (high_time = entry_time)."""
+    if not isinstance(trade, dict):
+        return trade
+    entry = safe_float(trade.get("entry_price"), 0.0)
+    high = safe_float(trade.get("high_during_trade"), safe_float(trade.get("best_price"), 0.0))
+    if entry <= 0 or high <= 0:
+        return trade
+    high_time = trade.get("high_time")
+    if high_time is not None and not isinstance(high_time, str) and pd.isna(high_time):
+        high_time = None
+    exit_ = safe_float(trade.get("exit_price"), 0.0)
+    if high <= entry:
+        high, high_time = entry, high_time or trade.get("entry_time")
+    if exit_ > high:
+        # A fill above the tracked high (live slippage, a tick between checks): it traded there.
+        high, high_time = exit_, trade.get("exit_time")
+    trade["high_during_trade"] = round(high, 2)
+    trade["high_time"] = high_time
+    trade["high_points"] = round(high - entry, 2)
+    trade["giveback_points"] = round(high - exit_, 2) if exit_ > 0 else np.nan
+    return trade
+
+
+def trailing_exit_step(entry_price, stop_price, exit_time=None) -> str:
+    """Ladder step a trailing-stop exit was locked at, e.g. 'stage2 30->25'.
+
+    The stop only ratchets up, so the step is the one whose lock equals
+    stop - entry. The ladder active at the exit is checked first, then the other
+    (a stage-1 lock such as 30->10 still holds after the stage-2 switch). A stop
+    that matches no step is reported as 'locked +X.XX'.
+    """
+    entry, stop = safe_float(entry_price, 0.0), safe_float(stop_price, 0.0)
+    if entry <= 0 or stop <= 0:
+        return ""
+    locked = round(stop - entry, 2)
+    in_stage2 = get_active_trailing_stages(_as_ist_timestamp(exit_time)) is TRAILING_PROFIT_STAGE2 if exit_time is not None else False
+    ladders = [("stage2", TRAILING_PROFIT_STAGE2), ("stage1", TRAILING_PROFIT_STAGE1)]
+    if not in_stage2:
+        ladders.reverse()
+    for name, ladder in ladders:
+        for trigger, lock in ladder or []:
+            if abs(locked - float(lock)) <= OPTION_TICK_SIZE + 1e-9:
+                return f"{name} {float(trigger):g}->{float(lock):g}"
+    return f"locked {locked:+.2f}"
+
+
+def fill_trailing_exit_step(trade: dict) -> dict:
+    """trailing_step for a TRAILING_STOP_HIT trade, blank otherwise.
+
+    Each exit path records it when the trade closes, where its entry and stop
+    belong together (live stops follow the fill price, the strategy's the signal
+    price). Only a record without one falls back to its exit price as the stop.
+    """
+    if not isinstance(trade, dict):
+        return trade
+    if str(trade.get("exit_reason") or "").upper() not in {"TRAILING_SL_HIT", "TRAILING_STOP_HIT"}:
+        trade["trailing_step"] = trade.get("trailing_step") or ""
+        return trade
+    if not trade.get("trailing_step"):
+        trade["trailing_step"] = trailing_exit_step(trade.get("entry_price"), trade.get("exit_price"), trade.get("exit_time"))
+    return trade
+
+
+def format_trade_high(trade: dict) -> str:
+    """' high=228.90 at 10:47 (+27.15 pts, gave back 7.15) step=stage2 25->20' for the
+    exit log line (step only for a trailing-stop exit), or ''."""
+    if not isinstance(trade, dict):
+        return ""
+    t = fill_trailing_exit_step(fill_trade_high_fields(dict(trade)))
+    step = f" step={t['trailing_step']}" if t.get("trailing_step") else ""
+    if "high_points" not in t:
+        return step
+    when = _as_ist_timestamp(t.get("high_time"))
+    at = f" at {when.strftime('%H:%M:%S' if when.second else '%H:%M')}" if when is not None else ""
+    giveback = t.get("giveback_points")
+    gave = f", gave back {giveback:.2f}" if giveback is not None and not pd.isna(giveback) else ""
+    return f" high={t['high_during_trade']:.2f}{at} (+{t['high_points']:.2f} pts{gave}){step}"
+
+
 def ensure_trade_charges(trade: dict) -> dict:
     """Fill charges_rs / net_pnl_rs on a closed trade record that lacks them.
 
@@ -2366,6 +2461,8 @@ def ensure_trade_charges(trade: dict) -> dict:
     """
     if not isinstance(trade, dict):
         return trade
+    fill_trade_high_fields(trade)
+    fill_trailing_exit_step(trade)
     if pd.notna(pd.to_numeric(trade.get("charges_rs"), errors="coerce")):
         return trade
     entry, exit_, qty = safe_float(trade.get("entry_price"), 0.0), safe_float(trade.get("exit_price"), 0.0), safe_int(trade.get("qty"), 0)
@@ -2393,7 +2490,7 @@ def recompute_trade_charges(trade: dict) -> dict:
 
 
 def broker_exit_report_fields(broker_entry: dict, exit_reason: str, actual_entry_price: float,
-                              actual_exit_price: float, mtf_exit_label: str = "") -> dict:
+                              actual_exit_price: float, mtf_exit_label: str = "", exit_time=None) -> dict:
     """Report fields for a LIVE_ORDER trade closed at the broker (stop fill, manual exit).
 
     That record is built from the broker position, not the strategy trade, so these
@@ -2425,6 +2522,8 @@ def broker_exit_report_fields(broker_entry: dict, exit_reason: str, actual_entry
         "slippage_exit_points": slip_exit,
         "slippage_total_points": slip_entry + slip_exit if pd.notna(slip_exit) else np.nan,
         "mtf_exit_label": str(mtf_exit_label or ""),
+        # The live stop trails from the fill price, so the step is read against it.
+        "trailing_step": trailing_exit_step(actual_entry_price, level, exit_time) if reason == "TRAILING_STOP_HIT" and level > 0 else "",
     }
 
 
@@ -4682,7 +4781,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
             f"Exited position at {event_time} | logged_at={logged_at} with reason {reason_value}. "
             f"symbol={symbol_value} side={side_value} entry={entry_price:.2f} exit={exit_price:.2f} "
             f"| P&L: {pnl_rs:.2f} Rs ({pnl_points:.2f} points). Cumulative MTM: {realized_mtm:.2f} Rs."
-            f"{target_suffix} trailing={trailing_status}"
+            f"{target_suffix} trailing={trailing_status}{format_trade_high(trade_record or {})}"
         )
 
     def safe_stop_ws(ws):
@@ -4795,6 +4894,8 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                     prev_best_price = safe_float(synced.get("best_price"), entry_price_actual)
                     if prev_best_price <= 0:
                         prev_best_price = entry_price_actual
+                    if option_ltp > prev_best_price:
+                        synced["high_time"] = live_state.get("last_tick_exchange_ts") or datetime.now(IST)
                     synced["best_price"] = max(prev_best_price, option_ltp)
                     trail_now = datetime.now(IST)
                     # Trailing peak input: the live price, or (TRAIL_ON_CLOSE) the newest completed
@@ -4990,6 +5091,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                 "realized_mtm_after_trade": live_state["realized_live_pnl_rs"],
                 "best_price": safe_float(broker_entry.get("best_price"), actual_entry_price),
                 "high_during_trade": safe_float(broker_entry.get("best_price"), actual_entry_price),
+                "high_time": broker_entry.get("high_time"),
                 "mtf_entry_label": str(broker_entry.get("mtf_entry_label", "")),
                 "mtf_exit_label": "",
                 "entry_order_id": str(broker_entry.get("entry_order_id", "")),
@@ -5011,7 +5113,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
             if isinstance(_last_day, pd.DataFrame) and not _last_day.empty and "mtf_label" in _last_day.columns:
                 _exit_mtf = str(_last_day["mtf_label"].iloc[-1] or "")
             broker_trade.update(broker_exit_report_fields(
-                broker_entry, exit_reason, actual_entry_price, actual_exit_price, _exit_mtf))
+                broker_entry, exit_reason, actual_entry_price, actual_exit_price, _exit_mtf, exit_time))
             broker_trade["trailing_status"] = get_execution_trailing_status({}, broker_trade)
 
             sell_event_row = format_live_event_row(
@@ -5270,6 +5372,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                             "entry_price": recorded_entry,
                             "best_price": recorded_entry,
                             "high_during_trade": recorded_entry,
+                            "high_time": latest_buy.get("event_time"),
                             "emergency_sl_price": safe_float(
                                 latest_buy.get("emergency_sl_price"),
                                 get_entry_stop_price(recorded_entry),
@@ -5301,6 +5404,9 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                         preserved_high = max(previous_high, current_high)
                         paper_open["best_price"] = preserved_high
                         paper_open["high_during_trade"] = preserved_high
+                        # Keep the time of the earlier source when it already reached this high.
+                        if previous_high >= current_high and previous_paper_open.get("high_time") is not None:
+                            paper_open["high_time"] = previous_paper_open.get("high_time")
                         stage2_peaks = [
                             safe_float(peak, 0.0)
                             for peak in (previous_paper_open.get("best_price_stage2"), paper_open.get("best_price_stage2"))
@@ -5409,6 +5515,10 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                         "exit_price": paper_exit_price,
                         "best_price": safe_float(paper_open.get("best_price"), paper_entry_price),
                         "high_during_trade": safe_float(paper_open.get("high_during_trade"), paper_entry_price),
+                        "high_time": paper_open.get("high_time"),
+                        "trailing_stop_price": safe_float(
+                            paper_pending.get("stop") if pending_matches else None,
+                            safe_float(paper_open.get("trailing_stop_price"), np.nan)),
                         "qty": paper_qty,
                         "pnl_points": paper_pnl_points,
                         "pnl_rs": paper_pnl_rs,
@@ -5422,6 +5532,9 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                             paper_exit_reason, paper_exit_ts, paper_entry_price,
                             safe_float(paper_open.get("high_during_trade"), paper_entry_price)),
                     }
+                    if str(paper_exit_reason).upper() in {"TRAILING_SL_HIT", "TRAILING_STOP_HIT"}:
+                        paper_trade["trailing_step"] = trailing_exit_step(
+                            paper_entry_price, paper_trade["trailing_stop_price"], paper_exit_ts)
                     ensure_trade_charges(paper_trade)
                     trades = pd.concat([trades, pd.DataFrame([paper_trade])], ignore_index=True)
                     trades.attrs.update({
@@ -6065,6 +6178,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                     "emergency_sl_pct_used": safe_float(order_meta.get("emergency_sl_pct_used"), 0.0),
                     "exit_in_progress": False,
                     "best_price": actual_entry_price,
+                    "high_time": actual_entry_time_resolved,
                     "trailing_stop_active": False,
                     "trailing_stop_price": safe_float(order_meta.get("emergency_sl_price"), 0.0),
                     "target_profit_points": float(TRAILING_PROFIT_STAGE1[0][0]) if TRAILING_PROFIT_STAGE1 else 50.0,
@@ -6380,9 +6494,11 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
             last_completed_option_candle_ts(live_state, side) if TRAIL_ON_CLOSE else current_time,
             current_stop, trailing_stop))
 
+        previous_high_time = open_position.get("high_time") or persisted_open_position.get("high_time")
         open_position.update({
             "best_price": round(best_price, 2),
             "high_during_trade": round(best_price, 2),
+            "high_time": current_time if option_ltp > previous_best else previous_high_time,
             "best_price_stage2": round(stage2_peak, 2) if stage2_peak is not None else None,
             "trail_best_price": round(trail_best, 2),
             "trailing_stop_price": safe_float(trailing_stop, 0.0),
@@ -6764,6 +6880,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                         "entry_price": safe_float(last_buy.get("option_price"), 0.0),
                         "best_price": safe_float(last_buy.get("option_price"), 0.0),
                         "high_during_trade": safe_float(last_buy.get("option_price"), 0.0),
+                        "high_time": last_buy.get("event_time"),
                         "qty": safe_int(last_buy.get("qty"), QTY),
                         "mtf_entry_label": str(last_buy.get("mtf_label") or ""),
                         "gap_type": str(last_buy.get("gap_type") or ""),
@@ -6874,6 +6991,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                         "exit_price": exit_option_price,
                         "best_price": round(float(shutdown_high_during_trade), 2),
                         "high_during_trade": round(float(shutdown_high_during_trade), 2),
+                        "high_time": open_pos.get("high_time") or persisted_open_position.get("high_time"),
                         "qty": qty,
                         "pnl_points": pnl_points,
                         "pnl_rs": pnl_rs,
@@ -7334,6 +7452,7 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
     emergency_sl_price = None
     emergency_sl_pct_used = float(FIXED_SL_POINTS)
     best_price = None
+    best_price_time = None   # candle when best_price was first reached (high_time)
     stage2_peak = None
     trail_best_price = None   # TRAIL_ON_CLOSE: highest candle close of the open trade (stage-1 peak)
     trail_best_entry_ts = None
@@ -7707,6 +7826,7 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
                 emergency_sl_price = max(OPTION_TICK_SIZE, entry_price - emergency_sl_points)
                 emergency_sl_pct_used = emergency_sl_points
                 best_price = entry_price
+                best_price_time = ts
                 stage2_peak = None
                 entry_reason = f"BUY_CE_MTF_BULL_S{bull_score}"
                 in_position = True
@@ -7744,6 +7864,7 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
                 emergency_sl_price = max(OPTION_TICK_SIZE, entry_price - emergency_sl_points)
                 emergency_sl_pct_used = emergency_sl_points
                 best_price = entry_price
+                best_price_time = ts
                 stage2_peak = None
                 entry_reason = f"BUY_PE_MTF_BEAR_S{bear_score}"
                 in_position = True
@@ -7793,7 +7914,7 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
             # evidence that a long-option stop was breached.
             option_high = max(option_high, ltp)
             option_low = min(option_low, ltp)
-            best_price = max(best_price, ltp, option_high)
+            best_price, best_price_time = merge_trade_high(best_price, best_price_time, max(ltp, option_high), ts)
             # The trailing ladder's peak: candle closes (TRAIL_ON_CLOSE) or intra-minute highs.
             # best_price stays the true high (reports, MFE exit).
             trail_price = ltp if TRAIL_ON_CLOSE else max(ltp, option_high)
@@ -7979,6 +8100,7 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
                     "entry_price": entry_price,
                     "exit_price": exit_price,
                     "high_during_trade": round(float(best_price), 2) if best_price is not None else None,
+                    "high_time": best_price_time,
                     "qty": QTY,
                     "pnl_points": pnl_points,
                     "pnl_rs": pnl_rs,
@@ -7991,6 +8113,9 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
                     "emergency_sl_price": emergency_sl_price,
                     "target_profit_points": next((float(pt) for pt, _ in get_active_trailing_stages(ts) if pnl_points < float(pt)), float(get_active_trailing_stages(ts)[-1][0]) if get_active_trailing_stages(ts) else 50.0),
                     "trailing_status": _trailing_status,
+                    # Ladder step the stop was locked at (the stop in place when the exit candle opened).
+                    "trailing_step": (trailing_exit_step(entry_price, sl_before_candle, ts)
+                                      if exit_reason in {"TRAILING_SL_HIT", "TRAILING_STOP_HIT"} else ""),
                 })
 
                 # record last completed trade symbol/time/price to enforce same-symbol cooldown and price-drop gate
@@ -8008,6 +8133,11 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
                 realized_mtm_rs = cumulative_pnl
 
                 _high_str = f"{best_price:.2f}" if best_price is not None else "N/A"
+                if best_price is not None and best_price_time is not None:
+                    _high_str += f" at {pd.Timestamp(best_price_time).strftime('%H:%M')} (+{best_price - entry_price:.2f} pts)"
+                _step = trades[-1].get("trailing_step") if trades else ""
+                if _step:
+                    _high_str += f" step={_step}"
                 _entry_str = f"{entry_price:.2f}" if entry_price is not None else "N/A"
                 if run_mode == "BACKTEST":
                     print(f"Exited position at {ts} with reason {exit_reason}. Entry={_entry_str} High={_high_str} Exit={exit_price:.2f} | P&L: {pnl_rs:.2f} Rs ({pnl_points:.2f} points). Cumulative MTM: {cumulative_pnl:.2f} Rs.")
@@ -8023,6 +8153,7 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
                 emergency_sl_price = None
                 emergency_sl_pct_used = float(FIXED_SL_POINTS)
                 best_price = None
+                best_price_time = None
                 stage2_peak = None
                 entry_reason = None
                 entry_option_symbol = None
@@ -8063,6 +8194,7 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
             "entry_price": entry_price,
             "best_price": round(float(best_price), 2) if best_price is not None else round(float(entry_price), 2),
             "high_during_trade": round(float(best_price), 2) if best_price is not None else round(float(entry_price), 2),
+            "high_time": best_price_time,
             "best_price_stage2": round(float(stage2_peak), 2) if stage2_peak is not None else None,
             "trail_best_price": round(float(trail_best_price), 2) if trail_best_price is not None else None,
             "qty": QTY,
@@ -8360,7 +8492,7 @@ def export_outputs(trades: pd.DataFrame, day: pd.DataFrame, ce_symbol: str, pe_s
         ensure_parent_dir(excel_file)
 
         # Convert timezone-aware datetimes to naive for Excel compatibility
-        trades_excel = trades.copy()
+        trades_excel = fill_missing_trade_charges(trades.copy())   # also adds high_points / giveback_points
         day_excel = day.copy()
         summary_df = build_backtest_summary_df(trades_excel, run_mode, day_excel)
         

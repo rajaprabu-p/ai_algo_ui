@@ -668,14 +668,18 @@
                   <th>Spot Price</th>
                   <th>Entry</th>
                   <th>High</th>
+                  <th>High At</th>
+                  <th>High Pts</th>
+                  <th>Gave Back</th>
                   <th>Exit</th>
                   <th>PnL Pts</th>
                   <th>PnL Rs</th>
                   <th>Exit Reason</th>
+                  <th>Trail Step</th>
                 </tr>
               </thead>
               <tbody>
-                <tr><td colspan="13">No trade details loaded.</td></tr>
+                <tr><td colspan="17">No trade details loaded.</td></tr>
               </tbody>
             </table>
           </div>
@@ -2605,13 +2609,19 @@
       function setTradeDetailsTableRows(rows){
         const tbody = document.querySelector('#pnlTable tbody');
         if(!rows || rows.length === 0){
-          tbody.innerHTML = '<tr><td colspan="13">No trade rows found in selected file(s).</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="17">No trade rows found in selected file(s).</td></tr>';
           return;
         }
 
         function fmt2(v){
           const n = Number(v);
           return Number.isFinite(n) ? n.toFixed(2) : '-';
+        }
+
+        function fmtClock(v){
+          const m = String(v ?? '').match(/(\d{2}:\d{2})(:(\d{2}))?/);
+          if (!m) return '-';
+          return (m[3] && m[3] !== '00') ? m[1] + ':' + m[3] : m[1];
         }
 
         const html = rows.map(r => {
@@ -2628,10 +2638,14 @@
             '<td>' + fmt2(spotPrice) + '</td>' +
             '<td>' + fmt2(r.entry_price) + '</td>' +
             '<td>' + fmt2(r.high_during_trade) + '</td>' +
+            '<td>' + fmtClock(r.high_time) + '</td>' +
+            '<td>' + fmt2(r.high_points) + '</td>' +
+            '<td>' + fmt2(r.giveback_points) + '</td>' +
             '<td>' + fmt2(r.exit_price) + '</td>' +
             '<td>' + fmt2(r.pnl_points) + '</td>' +
             '<td style="color:' + color + ';font-weight:700">' + fmt2(r.pnl_rs) + '</td>' +
             '<td>' + (r.exit_reason ?? '-') + '</td>' +
+            '<td>' + (r.trailing_step || '-') + '</td>' +
           '</tr>';
         }).join('');
         tbody.innerHTML = html;

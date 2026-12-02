@@ -391,6 +391,83 @@ class BrokerExitReportFieldsTests(StrategyTestCase):
             self.assertTrue(math.isnan(f["option_token"]))
 
 
+class TradeHighAndTrailingStepTests(StrategyTestCase):
+    """How high a trade ran before its exit, when, and which trailing step it exited on."""
+
+    @staticmethod
+    def ist(hhmmss):
+        return pd.Timestamp(f"2026-12-02 {hhmmss}", tz="Asia/Kolkata")
+
+    def test_merge_trade_high_keeps_time_of_first_reach(self):
+        for m in self.each_module():
+            self.assertEqual(m.merge_trade_high(204.0, "09:45", 204.9, "09:47"), (204.9, "09:47"))
+            self.assertEqual(m.merge_trade_high(204.9, "09:47", 204.9, "09:48"), (204.9, "09:47"))
+            self.assertEqual(m.merge_trade_high(204.9, "09:47", 200.0, "09:49"), (204.9, "09:47"))
+
+    def test_high_fields_points_and_giveback(self):
+        for m in self.each_module():
+            # 2 Dec v28 backtest trade 2: 199.70 -> high 236.90 at 10:51 -> exit 224.70.
+            t = m.fill_trade_high_fields({"entry_price": 199.7, "exit_price": 224.7, "high_during_trade": 236.9,
+                                          "high_time": self.ist("10:51:00"), "entry_time": self.ist("10:11:00")})
+            self.assertAlmostEqual(t["high_points"], 37.2, places=2)
+            self.assertAlmostEqual(t["giveback_points"], 12.2, places=2)
+            self.assertEqual(t["high_time"], self.ist("10:51:00"))
+
+    def test_trade_that_never_rose_has_high_at_entry(self):
+        for m in self.each_module():
+            t = m.fill_trade_high_fields({"entry_price": 198.0, "exit_price": 190.0, "high_during_trade": 198.0,
+                                          "entry_time": self.ist("09:39:00")})
+            self.assertEqual(t["high_points"], 0.0)
+            self.assertEqual(t["high_time"], self.ist("09:39:00"))
+
+    def test_exit_fill_above_tracked_high_becomes_the_high(self):
+        for m in self.each_module():
+            t = m.fill_trade_high_fields({"entry_price": 194.3, "exit_price": 206.0, "high_during_trade": 204.9,
+                                          "high_time": self.ist("09:47:00"), "exit_time": self.ist("09:52:00")})
+            self.assertEqual(t["high_during_trade"], 206.0)
+            self.assertEqual(t["high_time"], self.ist("09:52:00"))
+            self.assertEqual(t["giveback_points"], 0.0)
+
+    def test_trailing_step_from_stop(self):
+        stage1 = [(30, 10), (40, 35), (50, 45)]
+        stage2 = [(25, 20), (30, 25), (40, 35)]
+        for m in self.each_module():
+            with mock.patch.multiple(m, TRAILING_PROFIT_STAGE1=stage1, TRAILING_PROFIT_STAGE2=stage2,
+                                     TRAILING_PROFIT_STAGE2_TIME="10:30"):
+                # Live 2 Dec trade 2: fill 201.75, broker stop 221.75 at 10:48 -> stage2 25->20.
+                self.assertEqual(m.trailing_exit_step(201.75, 221.75, self.ist("10:48:20")), "stage2 25->20")
+                self.assertEqual(m.trailing_exit_step(199.7, 224.7, self.ist("10:52:00")), "stage2 30->25")
+                # A stage-1 lock still in force after the switch.
+                self.assertEqual(m.trailing_exit_step(200.0, 210.0, self.ist("10:45:00")), "stage1 30->10")
+                # Before 10:30 the stage-1 ladder is read first: 40->35 exists in both.
+                self.assertEqual(m.trailing_exit_step(200.0, 235.0, self.ist("10:10:00")), "stage1 40->35")
+                self.assertEqual(m.trailing_exit_step(200.0, 235.0, self.ist("10:40:00")), "stage2 40->35")
+                self.assertEqual(m.trailing_exit_step(200.0, 222.0, self.ist("10:40:00")), "locked +22.00")
+                self.assertEqual(m.trailing_exit_step(0, 222.0), "")
+
+    def test_step_only_for_trailing_exits_and_kept_when_recorded(self):
+        for m in self.each_module():
+            self.assertEqual(m.fill_trailing_exit_step({"exit_reason": "LOW_MFE_EXIT", "entry_price": 198.0,
+                                                        "exit_price": 195.9})["trailing_step"], "")
+            t = m.fill_trailing_exit_step({"exit_reason": "TRAILING_STOP_HIT", "trailing_step": "stage2 25->20",
+                                           "entry_price": 201.75, "exit_price": 221.0})
+            self.assertEqual(t["trailing_step"], "stage2 25->20")
+
+    def test_broker_stop_exit_reports_step_against_fill(self):
+        for m in self.each_module():
+            with mock.patch.multiple(m, TRAILING_PROFIT_STAGE2=[(25, 20), (30, 25)], TRAILING_PROFIT_STAGE2_TIME="10:30"):
+                f = m.broker_exit_report_fields({"emergency_sl_trigger_price": 221.75, "signal_option_price": 199.7},
+                                                "TRAILING_STOP_HIT", 201.75, 221.75, "BEARISH_5M", self.ist("10:48:20"))
+                self.assertEqual(f["trailing_step"], "stage2 25->20")
+
+    def test_exit_log_suffix(self):
+        for m in self.each_module():
+            s = m.format_trade_high({"entry_price": 201.75, "exit_price": 221.75, "high_during_trade": 228.9,
+                                     "high_time": self.ist("10:47:31"), "exit_reason": "TRAILING_STOP_HIT",
+                                     "trailing_step": "stage2 25->20"})
+            self.assertEqual(s, " high=228.90 at 10:47:31 (+27.15 pts, gave back 7.15) step=stage2 25->20")
+
+
 class AfterExitCandleParityTests(StrategyTestCase):
     """After an exit the backtest counts everything from the exit candle. 2 Dec 2026:
     live counted the re-entry cooldown from the 09:52:00 broker fill (skipped 09:55),

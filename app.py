@@ -3037,7 +3037,8 @@ def parse_trade_details_from_xlsx(safe_name: str, row_limit: int = 200) -> tuple
     preferred_cols = [
         'entry_time', 'entry_reason', 'exit_time', 'side', 'option_symbol',
         'entry_spot', 'signal_spot_price', 'exit_spot',
-        'entry_price', 'high_during_trade', 'exit_price', 'pnl_points', 'pnl_rs', 'exit_reason'
+        'entry_price', 'high_during_trade', 'high_time', 'high_points', 'giveback_points',
+        'exit_price', 'pnl_points', 'pnl_rs', 'exit_reason', 'trailing_step'
     ]
     available_cols = [c for c in preferred_cols if c in cols_map]
     selected_cols = [cols_map[c] for c in available_cols]
