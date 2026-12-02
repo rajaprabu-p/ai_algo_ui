@@ -5151,6 +5151,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
             live_state["printed_sell_event_ids"].add(event_id)
             live_state["printed_trade_ids"].add(event_id)
             live_state["broker_positions"].pop(event_id, None)
+            new_events_added = True
 
             # The broker exit has already flattened the position. Do not keep
             # the first-trade strike lock active after an external/emergency exit.
@@ -5164,6 +5165,10 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                 refresh_entry_symbols(reason="POST_EXIT")
             except Exception:
                 pass
+        # Callers save the Excel file only when this is True. It used to return None,
+        # so a broker-stop exit reached the live Excel only at the next event or at
+        # shutdown (2 Dec: no [Excel updated] after the 10:48:20 broker stop fill).
+        return new_events_added
 
     def force_exit_live_order_positions(exit_reason: str = "FORCE_EXIT"):
         """Immediately flatten all tracked broker positions in LIVE_ORDER mode."""
