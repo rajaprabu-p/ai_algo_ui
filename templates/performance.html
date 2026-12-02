@@ -525,9 +525,12 @@
       const byMonth = new Map();
       daily.forEach(d => {
         const key = d.date.slice(0, 7);
-        if(!byMonth.has(key)) byMonth.set(key, {pnl: 0, gross: 0, charges: 0, days: 0, trades: 0, wins: 0, map: {}});
+        if(!byMonth.has(key)) byMonth.set(key, {pnl: 0, gross: 0, charges: 0, days: 0, trades: 0, wins: 0,
+                                                tradeWins: 0, tradeLosses: 0, map: {}});
         const g = byMonth.get(key);
         g.pnl += d.pnl; g.days += 1; g.trades += d.trades; g.wins += d.pnl > 0 ? 1 : 0; g.map[d.date] = d;
+        // Trade wins/losses on the same P&L basis as the "Win rate" tile (loss = zero or below).
+        (d.trade_list || []).forEach(t => { if(t.pnl > 0) g.tradeWins += 1; else g.tradeLosses += 1; });
         g.gross += dayGross(d);
         g.charges = (g.charges === null || d.charges === null || d.charges === undefined) ? null : g.charges + d.charges;
       });
@@ -564,11 +567,15 @@
 
       document.getElementById('cal-title').textContent = `Trades in ${MONTHS[mm - 1]} ${yy}`;
       const monthHolidays = Object.keys(holidays).filter(h => h.startsWith(calMonth + '-') && ![0, 6].includes(new Date(h + 'T00:00').getDay())).length;
+      const tradeCount = g.tradeWins + g.tradeLosses;
       const sum = el('div', {class: 'cal-sum'},
-        `${g.days} trading day(s) · ${g.trades} trade(s) · ${g.wins} winning day(s)` +
+        `${g.days} trading day(s) · ${g.wins} winning day(s) · ${g.trades} trade(s)` +
+        (tradeCount ? ` · ${g.tradeWins} win / ${g.tradeLosses} loss (${(100 * g.tradeWins / tradeCount).toFixed(1)}% win rate)` : '') +
         (monthHolidays ? ` · ${monthHolidays} market holiday${monthHolidays === 1 ? '' : 's'}` : '') +
         (g.charges === null ? ` · month total ${fmtRs(g.pnl)} (before charges)`
-          : ` · month gross ${fmtRs(g.gross)} · charges ${fmtRs(-g.charges)} · net ${fmtRs(g.pnl)}`));
+          : ` · month gross ${fmtRs(g.gross)} · charges ${fmtRs(-g.charges)} · net ${fmtRs(g.pnl)}`) +
+        // Same capital setting as the "Return on capital" tile, on the month's net (or before-charges) total.
+        ` · return ${fmtPct(100 * g.pnl / capital())} on ${fmtPlain(capital())}`);
 
       const head = el('div', {class: 'cal-head'});
       ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].forEach(w => head.appendChild(el('div', {}, w)));
