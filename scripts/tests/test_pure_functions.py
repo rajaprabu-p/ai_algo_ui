@@ -353,6 +353,44 @@ class StrikeSwitchReplayTests(StrategyTestCase):
                 self.assertFalse(m.is_stale_unannounced_trade(None, now, session_start, False))
 
 
+class BrokerExitReportFieldsTests(StrategyTestCase):
+    """2 Dec 2026 live trade 2 closed by the raised broker stop (176.90 -> 221.75)
+    and its row had no option_token, emergency_sl_price, strategy exit price,
+    exit slippage or exit MTF label."""
+
+    def entry(self, **kw):
+        e = {"option_token": 10942978, "signal_option_price": 199.7, "entry_price_theoretical": 199.7,
+             "emergency_sl_price": 176.8, "emergency_sl_trigger_price": 221.75, "trailing_stop_price": 221.75}
+        e.update(kw)
+        return e
+
+    def test_trailing_stop_fill_reports_stop_level_and_slippage(self):
+        for m in self.each_module():
+            f = m.broker_exit_report_fields(self.entry(), "TRAILING_STOP_HIT", 201.75, 221.75, "BEARISH_5M")
+            self.assertEqual(f["option_token"], 10942978)
+            self.assertEqual(f["emergency_sl_price"], 176.8)
+            self.assertEqual(f["exit_price_strategy"], 221.75)
+            self.assertEqual(f["exit_signal_option_price"], 221.75)
+            self.assertAlmostEqual(f["slippage_exit_points"], 0.0)
+            self.assertAlmostEqual(f["slippage_total_points"], 2.05, places=2)
+            self.assertEqual(f["mtf_exit_label"], "BEARISH_5M")
+
+    def test_emergency_sl_uses_trigger_and_fill_below_it_is_negative_slippage(self):
+        for m in self.each_module():
+            f = m.broker_exit_report_fields(self.entry(emergency_sl_trigger_price=176.9, trailing_stop_price=176.8),
+                                            "EMERGENCY_SL_HIT", 201.75, 175.0)
+            self.assertEqual(f["exit_price_strategy"], 176.9)
+            self.assertAlmostEqual(f["slippage_exit_points"], -1.9, places=2)
+
+    def test_manual_exit_has_no_strategy_price_and_missing_token_is_blank(self):
+        for m in self.each_module():
+            f = m.broker_exit_report_fields(self.entry(option_token=None), "MANUAL_OR_EXTERNAL_EXIT", 201.75, 210.0)
+            self.assertTrue(math.isnan(f["exit_price_strategy"]))
+            self.assertTrue(math.isnan(f["slippage_exit_points"]))
+            self.assertTrue(math.isnan(f["slippage_total_points"]))
+            self.assertTrue(math.isnan(f["option_token"]))
+
+
 class PeriodicStrikeRefreshTests(StrategyTestCase):
     """2 Dec 2026: the paper refresh ran on a ">= 60 s" wall-clock timer that
     drifted (10:10:55, 10:11:56, 10:13:00) and never checked the 10:11 close, so

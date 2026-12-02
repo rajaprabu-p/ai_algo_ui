@@ -2392,6 +2392,42 @@ def recompute_trade_charges(trade: dict) -> dict:
     return ensure_trade_charges(trade)
 
 
+def broker_exit_report_fields(broker_entry: dict, exit_reason: str, actual_entry_price: float,
+                              actual_exit_price: float, mtf_exit_label: str = "") -> dict:
+    """Report fields for a LIVE_ORDER trade closed at the broker (stop fill, manual exit).
+
+    That record is built from the broker position, not the strategy trade, so these
+    columns were blank (2 Dec 2026 trade 2: no option_token, emergency_sl_price,
+    strategy exit price, exit slippage or exit MTF label). For a stop exit the
+    strategy's exit price is the stop level it hit; a manual/external exit has none.
+    """
+    entry = broker_entry or {}
+    trigger = safe_float(entry.get("emergency_sl_trigger_price"), 0.0)
+    trailing = safe_float(entry.get("trailing_stop_price"), 0.0)
+    reason = str(exit_reason or "").upper()
+    if reason == "EMERGENCY_SL_HIT":
+        level = trigger
+    elif reason == "TRAILING_STOP_HIT":
+        level = max(trigger, trailing)
+    else:
+        level = 0.0
+    strategy_exit = level if level > 0 else np.nan
+    signal_entry = safe_float(entry.get("signal_option_price"),
+                              safe_float(entry.get("entry_price_theoretical"), actual_entry_price))
+    slip_entry = actual_entry_price - signal_entry
+    slip_exit = (actual_exit_price - level) if level > 0 and actual_exit_price > 0 else np.nan
+    token = safe_int(entry.get("option_token"), 0)
+    return {
+        "option_token": token if token > 0 else np.nan,
+        "emergency_sl_price": safe_float(entry.get("emergency_sl_price"), np.nan),
+        "exit_signal_option_price": strategy_exit,
+        "exit_price_strategy": strategy_exit,
+        "slippage_exit_points": slip_exit,
+        "slippage_total_points": slip_entry + slip_exit if pd.notna(slip_exit) else np.nan,
+        "mtf_exit_label": str(mtf_exit_label or ""),
+    }
+
+
 def fill_missing_trade_charges(trades: pd.DataFrame) -> pd.DataFrame:
     """DataFrame version of ensure_trade_charges (keeps .attrs); used before summaries."""
     if trades is None or trades.empty:
@@ -4923,6 +4959,12 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                 "emergency_sl_pct_used": safe_float(broker_entry.get("emergency_sl_pct_used"), 0.0),
                 "target_profit_points": safe_float(broker_entry.get("target_profit_points"), np.nan),
             }
+            _last_day = live_state.get("last_day_debug_df")
+            _exit_mtf = ""
+            if isinstance(_last_day, pd.DataFrame) and not _last_day.empty and "mtf_label" in _last_day.columns:
+                _exit_mtf = str(_last_day["mtf_label"].iloc[-1] or "")
+            broker_trade.update(broker_exit_report_fields(
+                broker_entry, exit_reason, actual_entry_price, actual_exit_price, _exit_mtf))
             broker_trade["trailing_status"] = get_execution_trailing_status({}, broker_trade)
 
             sell_event_row = format_live_event_row(
@@ -4938,7 +4980,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                 option_price=actual_exit_price,
                 qty=actual_qty,
                 realized_mtm=live_state["realized_live_pnl_rs"],
-                mtf_label="",
+                mtf_label=_exit_mtf,
                 emergency_sl_pct_used=safe_float(broker_entry.get("emergency_sl_pct_used"), 0.0),
                 emergency_sl_price=safe_float(broker_entry.get("emergency_sl_price"), np.nan),
                 target_profit_points=safe_float(broker_entry.get("target_profit_points"), np.nan),
@@ -5537,6 +5579,10 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                             "slippage_entry_points": actual_entry_price - safe_float(broker_entry.get("entry_price_theoretical"), safe_float(trade_record.get("entry_price"))),
                             "slippage_exit_points": actual_exit_price - safe_float(trade_record.get("exit_price")),
                             "emergency_sl_pct_used": safe_float(broker_entry.get("emergency_sl_pct_used"), 0.0),
+                            # The stop placed at the broker (fill - points), not the strategy's
+                            # signal-price stop (2 Dec trade 1 showed 173.0; the broker stop was 169.30).
+                            "emergency_sl_price": safe_float(broker_entry.get("emergency_sl_price"),
+                                                             safe_float(trade_record.get("emergency_sl_price"), np.nan)),
                             "target_profit_points": safe_float(broker_entry.get("target_profit_points"), np.nan),
                         })
                         trade_record["slippage_total_points"] = safe_float(trade_record["slippage_entry_points"]) + safe_float(trade_record["slippage_exit_points"])
@@ -5559,6 +5605,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                         register_symbol_exit_cooldown(live_state, broker_entry.get("option_symbol", ""), actual_exit_time, actual_exit_price)
                         sell_event_row.update(order_meta)
                         sell_event_row["option_price"] = actual_exit_price
+                        sell_event_row["emergency_sl_price"] = trade_record["emergency_sl_price"]
                         sell_event_row["event_time"] = actual_exit_time
                         sell_event_row["realized_mtm"] = live_state["realized_live_pnl_rs"]
                     print_execution_sell_summary(sell_event_row, trade_record)
@@ -5958,6 +6005,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                     "entry_price_actual": actual_entry_price,
                     "broker_open_qty": int(pending_buy.get("qty", QTY)),
                     "mtf_entry_label": str(pending_buy.get("mtf_entry_label", "")),
+                    "option_token": safe_int(pending_buy.get("option_token"), 0),
                     "emergency_sl_pct_used": safe_float(order_meta.get("emergency_sl_pct_used"), 0.0),
                     "exit_in_progress": False,
                     "best_price": actual_entry_price,
