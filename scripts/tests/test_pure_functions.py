@@ -391,6 +391,58 @@ class BrokerExitReportFieldsTests(StrategyTestCase):
             self.assertTrue(math.isnan(f["option_token"]))
 
 
+class AfterExitCandleParityTests(StrategyTestCase):
+    """After an exit the backtest counts everything from the exit candle. 2 Dec 2026:
+    live counted the re-entry cooldown from the 09:52:00 broker fill (skipped 09:55),
+    and v30 paper picked a strike from the 10:16 close after a 10:17:48 tick exit."""
+
+    @staticmethod
+    def ist(hhmmss):
+        return pd.Timestamp(f"2026-12-02 {hhmmss}", tz="Asia/Kolkata")
+
+    def test_exit_candle_is_the_minute_of_the_strategy_exit(self):
+        for m in self.each_module():
+            self.assertEqual(m.exit_candle_ts(self.ist("09:51:00")), self.ist("09:51:00"))
+            self.assertEqual(m.exit_candle_ts(self.ist("10:17:48")), self.ist("10:17:00"))
+            self.assertEqual(m.exit_candle_ts(pd.Timestamp("2026-12-02 10:17:48")), self.ist("10:17:00"))
+            self.assertIsNone(m.exit_candle_ts(None))
+
+    def test_reentry_cooldown_starts_from_exit_candle(self):
+        for m in self.each_module():
+            # Candle-close exit on 09:51: first entry candle 09:55, as in the backtest.
+            start = m.after_exit_tracking_start(self.ist("09:51:00"), 3)
+            self.assertEqual(start, self.ist("09:54:01"))
+            self.assertLess(start, self.ist("09:55:00"))
+            # Tick exit at 10:17:48: first entry candle 10:21.
+            self.assertEqual(m.after_exit_tracking_start(self.ist("10:17:48"), 3), self.ist("10:20:01"))
+            self.assertIsNone(m.after_exit_tracking_start(None, 3))
+
+    def test_strike_pick_only_from_candles_after_the_exit_candle(self):
+        for m in self.each_module():
+            exit_candle = m.exit_candle_ts(self.ist("10:17:48"))
+            self.assertFalse(m.strike_selection_allowed_after_exit(self.ist("10:16:00"), exit_candle))
+            self.assertFalse(m.strike_selection_allowed_after_exit(self.ist("10:17:00"), exit_candle))
+            self.assertTrue(m.strike_selection_allowed_after_exit(self.ist("10:18:00"), exit_candle))
+            self.assertTrue(m.strike_selection_allowed_after_exit(self.ist("10:16:00"), None))
+            self.assertTrue(m.strike_selection_allowed_after_exit(None, exit_candle))
+
+    def test_same_symbol_cooldown_compares_signal_candle_with_exit_candle(self):
+        for m in self.each_module():
+            with mock.patch.object(m, "BLOCK_SAME_SYMBOL_REENTRY_WITHIN_MINUTES", 5):
+                state = {}
+                m.register_symbol_exit_cooldown(state, "NIFTY26D0825650PE", self.ist("09:51:00"), 195.9)
+                # Backtest blocks signal candles <= 09:56; the old wall-clock check let 09:55 in.
+                self.assertTrue(m.is_same_symbol_reentry_blocked(state, "nifty26d0825650pe", self.ist("09:55:00")))
+                self.assertTrue(m.is_same_symbol_reentry_blocked(state, "NIFTY26D0825650PE", self.ist("09:56:00")))
+                self.assertFalse(m.is_same_symbol_reentry_blocked(state, "NIFTY26D0825650PE", self.ist("09:57:00")))
+                self.assertFalse(m.is_same_symbol_reentry_blocked(state, "NIFTY26D0825600PE", self.ist("09:55:00")))
+                # Tick exit 10:17:48 -> exit candle 10:17: blocked through 10:22.
+                m.register_symbol_exit_cooldown(state, "NIFTY26D0825650PE", self.ist("10:17:48"))
+                self.assertTrue(m.is_same_symbol_reentry_blocked(state, "NIFTY26D0825650PE", self.ist("10:22:00")))
+                self.assertFalse(m.is_same_symbol_reentry_blocked(state, "NIFTY26D0825650PE", self.ist("10:23:00")))
+                self.assertEqual(state["symbol_last_exit_price"]["NIFTY26D0825650PE"], 195.9)
+
+
 class PeriodicStrikeRefreshTests(StrategyTestCase):
     """2 Dec 2026: the paper refresh ran on a ">= 60 s" wall-clock timer that
     drifted (10:10:55, 10:11:56, 10:13:00) and never checked the 10:11 close, so

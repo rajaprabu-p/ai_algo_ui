@@ -2600,34 +2600,66 @@ def should_skip_entry_for_slippage(signal_price: float, actual_price: float) -> 
     return (safe_float(actual_price) - safe_float(signal_price)) > safe_float(MAX_ENTRY_SLIPPAGE_POINTS_ALLOWED, 99999.0)
 
 
+def exit_candle_ts(exit_time) -> Optional[pd.Timestamp]:
+    """The candle an exit belongs to (IST minute), as the backtest counts it.
+
+    Pass the strategy's exit time: the candle label for an exit made on a candle
+    close (09:51 for a LOW_MFE exit sent at 09:52:00), the tick/fill time for an
+    intra-candle exit (10:17:48 -> 10:17). Not the broker fill time of a
+    candle-close exit, which falls in the next minute.
+    """
+    ts = _as_ist_timestamp(exit_time)
+    return None if ts is None else ts.floor("min")
+
+
+def after_exit_tracking_start(exit_candle, cooldown_minutes) -> Optional[pd.Timestamp]:
+    """First instant a paper/live rebuild may enter after an exit: like the backtest,
+    entry candles must be later than exit candle + cooldown (09:51 exit, 3 min -> 09:55)."""
+    candle = exit_candle_ts(exit_candle)
+    if candle is None:
+        return None
+    return candle + pd.Timedelta(minutes=max(0, safe_int(cooldown_minutes, 0))) + pd.Timedelta(seconds=1)
+
+
+def strike_selection_allowed_after_exit(selection_ts, exit_candle) -> bool:
+    """After an exit the backtest picks strikes only from candles after the exit
+    candle. 2 Dec 2026 v30 paper: tick exit at 10:17:48 picked from the 10:16 close
+    (25599) and switched to 25600; the backtest stayed on 25650 until 10:23."""
+    candle = exit_candle_ts(exit_candle)
+    sel = _as_ist_timestamp(selection_ts)
+    if candle is None or sel is None:
+        return True
+    return sel.floor("min") > candle
+
+
 def register_symbol_exit_cooldown(live_state: Dict, option_symbol: str, exit_time, exit_price: float = None) -> None:
+    """Record a symbol's exit candle (see exit_candle_ts) for the same-symbol cooldown."""
     symbol = str(option_symbol or "").strip().upper()
     if not symbol or exit_time is None:
         return
-    ts = pd.Timestamp(exit_time)
-    if hasattr(ts, "to_pydatetime"):
-        ts = ts.to_pydatetime()
-    if ts.tzinfo is None:
-        ts = IST.localize(ts)
+    ts = exit_candle_ts(exit_time)
+    if ts is None:
+        return
     live_state.setdefault("symbol_last_exit_time", {})[symbol] = ts
     if exit_price is not None and safe_float(exit_price, 0.0) > 0:
         live_state.setdefault("symbol_last_exit_price", {})[symbol] = safe_float(exit_price, 0.0)
 
 
-def is_same_symbol_reentry_blocked(live_state: Dict, option_symbol: str, now_ts) -> bool:
+def is_same_symbol_reentry_blocked(live_state: Dict, option_symbol: str, signal_ts) -> bool:
+    """Same rule as the backtest: blocked while signal candle <= exit candle + N min.
+
+    Compared candle to candle; the old wall-clock check let paper re-enter the same
+    option up to 2 candles early (an entry is placed a minute after its signal candle).
+    """
     cooldown_mins = safe_int(BLOCK_SAME_SYMBOL_REENTRY_WITHIN_MINUTES, 0)
     symbol = str(option_symbol or "").strip().upper()
     if cooldown_mins <= 0 or not symbol:
         return False
-    last_exit = (live_state.get("symbol_last_exit_time") or {}).get(symbol)
-    if last_exit is None:
+    last_exit = exit_candle_ts((live_state.get("symbol_last_exit_time") or {}).get(symbol))
+    signal = _as_ist_timestamp(signal_ts)
+    if last_exit is None or signal is None:
         return False
-    ts = pd.Timestamp(now_ts)
-    if hasattr(ts, "to_pydatetime"):
-        ts = ts.to_pydatetime()
-    if ts.tzinfo is None:
-        ts = IST.localize(ts)
-    return ts < (last_exit + timedelta(minutes=cooldown_mins))
+    return signal.floor("min") <= last_exit + pd.Timedelta(minutes=cooldown_mins)
 
 
 def is_same_symbol_reentry_price_blocked(live_state: Dict, option_symbol: str, entry_price: float) -> bool:
@@ -2670,9 +2702,9 @@ def should_block_entry_reentry(live_state: Dict, pending_buy: Dict) -> tuple[boo
     """Apply only the configured same-symbol re-entry safeguards."""
     signal_price = safe_float(pending_buy.get("entry_price"), 0.0)
     option_symbol = str(pending_buy.get("option_symbol") or "")
-    now_ts = datetime.now(IST)
+    signal_ts = pending_buy.get("entry_time") or datetime.now(IST)
 
-    if is_same_symbol_reentry_blocked(live_state, option_symbol, now_ts):
+    if is_same_symbol_reentry_blocked(live_state, option_symbol, signal_ts):
         return True, f"same symbol cooldown active for {option_symbol}", signal_price
     if is_same_symbol_reentry_price_blocked(live_state, option_symbol, signal_price):
         previous_exit_price = safe_float((live_state.get("symbol_last_exit_price") or {}).get(option_symbol.upper()), 0.0)
@@ -3702,6 +3734,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
         "shutdown_cleanup_done": False,
         "shutdown_summary_printed": False,
         "last_live_exit_time": None,
+        "last_exit_candle_ts": None,
         "consecutive_losses":0,
         "cooldown_block_logged_for": None,
         "symbol_last_exit_time": {},
@@ -4037,6 +4070,15 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
 
         if forced_pair is None and old_ce_token > 0 and old_pe_token > 0:
             changed = (old_ce_token != new_ce_token) or (old_pe_token != new_pe_token)
+            exit_candle = live_state.get("last_exit_candle_ts")
+            if changed and not strike_selection_allowed_after_exit(selection_ts, exit_candle):
+                sel_label = _as_ist_timestamp(selection_ts).strftime("%H:%M")
+                print(
+                    f"[SYMBOL REFRESH SKIPPED] reason={reason} {_symbol_refresh_log_context()} candle {sel_label} "
+                    f"is not after exit candle {pd.Timestamp(exit_candle).strftime('%H:%M')} keeping "
+                    f"CE={old_ce_symbol} PE={old_pe_symbol}"
+                )
+                return
             # Same hysteresis as the backtest: keep the current strike unless spot is
             # past the midpoint buffer. There is no time debounce: the periodic refresh
             # runs once per completed candle, as the backtest does, and the old 45 s
@@ -4552,6 +4594,10 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
             live_state["last_open_pnl_log_ts"] = now_local
 
     def print_execution_buy_summary(event_row: Dict) -> None:
+        # The entry candle's [ENTRY CHECK] verdict is final once its BUY is emitted;
+        # print it now, not after the trade closes (no candle is checked while in a
+        # position, so it used to wait until the first check after the exit).
+        flush_entry_checks()
         event_time = event_row.get("event_time")
         logged_at = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S %Z")
         side_value = str(event_row.get("side") or "")
@@ -4912,6 +4958,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
 
             exit_time = broker_entry.get("broker_exit_time") or datetime.now(IST)
             live_state["last_live_exit_time"] = exit_time
+            live_state["last_exit_candle_ts"] = exit_candle_ts(exit_time)
             exit_spot = get_last_price(kite, UNDERLYING_TOKEN, "NSE")
 
             signal_entry_price = safe_float(broker_entry.get("signal_option_price"), safe_float(broker_entry.get("entry_price_theoretical")))
@@ -5152,16 +5199,18 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
         strategy_tracking_start = live_tracking_start
         if execution_mode in {"LIVE_ORDER", "PAPERTRADE_LIVE"} and live_state.get("last_live_exit_time") is not None:
             try:
-                last_live_exit = pd.Timestamp(live_state["last_live_exit_time"])
-                if last_live_exit.tzinfo is None:
-                    last_live_exit = last_live_exit.tz_localize(IST)
-                else:
-                    last_live_exit = last_live_exit.tz_convert(IST)
-                cooldown_after_exit = timedelta(minutes=safe_int(REENTRY_COOLDOWN_MINUTES, 0))
-                strategy_tracking_start = max(
-                    strategy_tracking_start,
-                    last_live_exit + cooldown_after_exit + timedelta(seconds=1),
+                # Count the cooldown from the exit candle, as the backtest does. LIVE_ORDER's
+                # last_live_exit_time is the broker fill time, a minute after a candle-close
+                # exit's candle, which cost one extra candle (2 Dec: live skipped 09:55).
+                after_exit = after_exit_tracking_start(
+                    live_state.get("last_exit_candle_ts") or live_state["last_live_exit_time"],
+                    REENTRY_COOLDOWN_MINUTES,
                 )
+                current_start = _as_ist_timestamp(strategy_tracking_start)
+                if after_exit is not None:
+                    # current_start may be None (no session tracking start); max() on None
+                    # used to raise and silently drop the cooldown.
+                    strategy_tracking_start = after_exit if current_start is None else max(current_start, after_exit)
             except Exception:
                 strategy_tracking_start = live_tracking_start
         switch_floor = live_state.get("strike_switch_entry_floor_ts")
@@ -5520,6 +5569,9 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                         emergency_sl_price=safe_float(trade.get("emergency_sl_price"), np.nan),
                     )
                     trade_record = trade.to_dict()
+                    # Strategy exit time (candle label or tick time), before LIVE_ORDER
+                    # replaces exit_time with the broker fill time.
+                    _strategy_exit_time = trade_record.get("exit_time")
                     if execution_mode == "LIVE_ORDER":
                         force_exit_active = live_state.get("force_exit_triggered") or datetime.now(IST) >= force_exit_ts
                         resolved_exit_reason = "FORCE_EXIT" if force_exit_active else str(trade_record.get("exit_reason") or "STRATEGY_EXIT")
@@ -5602,7 +5654,8 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                             "exit_in_progress": False,
                         })
                         live_state["broker_positions"].pop(closed_order_event_id, None)
-                        register_symbol_exit_cooldown(live_state, broker_entry.get("option_symbol", ""), actual_exit_time, actual_exit_price)
+                        register_symbol_exit_cooldown(live_state, broker_entry.get("option_symbol", ""),
+                                                      _strategy_exit_time or actual_exit_time, actual_exit_price)
                         sell_event_row.update(order_meta)
                         sell_event_row["option_price"] = actual_exit_price
                         sell_event_row["emergency_sl_price"] = trade_record["emergency_sl_price"]
@@ -5626,10 +5679,12 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                     register_symbol_exit_cooldown(
                         live_state,
                         trade_record.get("option_symbol", ""),
-                        trade_record.get("exit_time") or sell_event_row.get("event_time"),
+                        _strategy_exit_time or trade_record.get("exit_time") or sell_event_row.get("event_time"),
                         trade_record.get("exit_price"),
                     )
                     live_state["last_live_exit_time"] = trade_record.get("exit_time") or sell_event_row.get("event_time")
+                    live_state["last_exit_candle_ts"] = exit_candle_ts(
+                        _strategy_exit_time or live_state["last_live_exit_time"])
                     live_state["cooldown_block_logged_for"] = None
                     live_state["locked_trade_strike_active"] = False
                     live_state["locked_ce_symbol"] = ""
@@ -5858,7 +5913,8 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                 side_counts = get_open_positions_by_side(live_state)
                 pending_side = str(pending_buy["side"]).upper()
                 option_symbol_for_block = entry_ce_symbol if pending_side == "CE" else entry_pe_symbol
-                if is_same_symbol_reentry_blocked(live_state, option_symbol_for_block, current_ts_for_entry):
+                if is_same_symbol_reentry_blocked(live_state, option_symbol_for_block,
+                                                  pending_buy.get("entry_time") or current_ts_for_entry):
                     log_entry_diag("BLOCK_SAME_SYMBOL_COOLDOWN", pending_buy, extra=option_symbol_for_block)
                     print(f"[SAME SYMBOL BLOCK] Fresh entry skipped for {option_symbol_for_block} because symbol re-entry cooldown is active")
                     emit_idle_status(f"Same-symbol cooldown active for {option_symbol_for_block}")
