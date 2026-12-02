@@ -2378,6 +2378,21 @@ def ensure_trade_charges(trade: dict) -> dict:
     return trade
 
 
+def recompute_trade_charges(trade: dict) -> dict:
+    """Recompute charges_rs / net_pnl_rs from the record's current prices and pnl_rs.
+
+    A LIVE_ORDER record starts as the strategy's trade, which may already carry
+    charges and net from the signal prices; once broker fills replace the prices,
+    those are stale (2 Dec 2026: net showed paper's -213.81 for a live
+    194.30 -> 194.60 trade whose net was -57.81).
+    """
+    if not isinstance(trade, dict):
+        return trade
+    trade.pop("charges_rs", None)
+    trade.pop("net_pnl_rs", None)
+    return ensure_trade_charges(trade)
+
+
 def fill_missing_trade_charges(trades: pd.DataFrame) -> pd.DataFrame:
     """DataFrame version of ensure_trade_charges (keeps .attrs); used before summaries."""
     if trades is None or trades.empty:
@@ -2436,6 +2451,35 @@ def strike_switch_entry_floor(switch_candle_ts, current_floor=None) -> Optional[
         return floor_ts
     switch_ts = switch_ts.floor("min")
     return switch_ts if floor_ts is None else max(floor_ts, switch_ts)
+
+
+def latest_candle_ts(rows) -> Optional[pd.Timestamp]:
+    """'ts' of the last candle row (IST), or None. Live candle rows are kept sorted by ts."""
+    if not rows or not isinstance(rows[-1], dict):
+        return None
+    return _as_ist_timestamp(rows[-1].get("ts"))
+
+
+def periodic_refresh_due(last_refresh_candle_ts, latest_candle, interval_minutes,
+                         last_refresh_wall_ts=None, now=None) -> bool:
+    """Paper/live periodic strike refresh: due once per N completed spot candles.
+
+    Keyed on candle time like the backtest, not on wall-clock seconds since the
+    last refresh: a ">= 60 s" timer drifts about a second per call and skips a
+    candle close now and then (2 Dec 2026 paper v28 checked at 10:11:56 and
+    10:13:00, never on the 10:11 close, so it missed the 10:11 25600PE entry that
+    live and the backtest took). Before the first completed candle it falls back
+    to the wall-clock interval.
+    """
+    interval_minutes = max(1, safe_int(interval_minutes, 1))
+    latest = _as_ist_timestamp(latest_candle)
+    if latest is not None:
+        last = _as_ist_timestamp(last_refresh_candle_ts)
+        return last is None or (latest - last) >= pd.Timedelta(minutes=interval_minutes)
+    if last_refresh_wall_ts is None:
+        return True
+    now = now or datetime.now(IST)
+    return (now - last_refresh_wall_ts).total_seconds() >= interval_minutes * 60
 
 
 REBUILD_HEARTBEAT_SECONDS = 5      # paper/live: rebuild at least this often even with no new candle
@@ -3645,6 +3689,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
         "last_token_tick_ts": {},
         "last_open_position_ltp_refresh_ts": None,
         "last_symbol_refresh_ts": None,
+        "last_symbol_refresh_candle_ts": None,
         "last_history_backfill_attempt_ts": None,
         "history_backfill_received": set(),
         "history_backfill_complete": not preload_day_history,
@@ -5024,9 +5069,13 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                 live_state["locked_pe_token"] = 0
                 live_state["last_symbol_lock_skip_reason"] = ""
             entry_window_open = get_new_entry_block_reason() == ""
-            refresh_due = (
-                last_refresh is None
-                or (now_for_refresh - last_refresh).total_seconds() >= refresh_interval * 60
+            latest_spot_candle = latest_candle_ts(live_state.get("spot_rows"))
+            refresh_due = periodic_refresh_due(
+                live_state.get("last_symbol_refresh_candle_ts"),
+                latest_spot_candle,
+                refresh_interval,
+                last_refresh_wall_ts=last_refresh,
+                now=now_for_refresh,
             )
             if no_open_positions and refresh_due and entry_window_open:
                 try:
@@ -5034,6 +5083,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                 except Exception as _ref_exc:
                     print(f"[PERIODIC SYMBOL REFRESH ERROR] {_ref_exc}")
                 live_state["last_symbol_refresh_ts"] = now_for_refresh
+                live_state["last_symbol_refresh_candle_ts"] = latest_spot_candle
 
         # Taken before the evaluation: rows that change during it (a POST_EXIT
         # strike switch) differ from this and get their own rebuild next batch.
@@ -5503,6 +5553,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                         })
                         trade_record["slippage_total_points"] = safe_float(trade_record["slippage_entry_points"]) + safe_float(trade_record["slippage_exit_points"])
                         trade_record["pnl_rs"] = safe_float(trade_record["pnl_points"]) * actual_qty
+                        recompute_trade_charges(trade_record)
                         live_state["realized_live_pnl_rs"] = safe_float(live_state.get("realized_live_pnl_rs", 0.0)) + safe_float(trade_record["pnl_rs"])
                         trade_record["realized_mtm_after_trade"] = live_state["realized_live_pnl_rs"]
                         trade_record["trailing_status"] = get_execution_trailing_status(sell_event_row, trade_record)

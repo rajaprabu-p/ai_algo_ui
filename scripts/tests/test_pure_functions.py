@@ -353,6 +353,45 @@ class StrikeSwitchReplayTests(StrategyTestCase):
                 self.assertFalse(m.is_stale_unannounced_trade(None, now, session_start, False))
 
 
+class PeriodicStrikeRefreshTests(StrategyTestCase):
+    """2 Dec 2026: the paper refresh ran on a ">= 60 s" wall-clock timer that
+    drifted (10:10:55, 10:11:56, 10:13:00) and never checked the 10:11 close, so
+    paper v28 missed the 10:11 25600PE entry that live and the backtest took."""
+
+    @staticmethod
+    def ist(hhmmss):
+        return pd.Timestamp(f"2026-12-02 {hhmmss}", tz="Asia/Kolkata")
+
+    def test_every_completed_candle_is_checked_whatever_the_wall_clock(self):
+        for m in self.each_module():
+            # Refreshed on the 10:10 candle at 10:11:56; the 10:11 candle completes
+            # at 10:12:00. Due at once, though only 4 s of wall clock have passed.
+            self.assertTrue(m.periodic_refresh_due(self.ist("10:10:00"), self.ist("10:11:00"), 1,
+                                                   last_refresh_wall_ts=self.ist("10:11:56"), now=self.ist("10:12:00")))
+            # Same candle already checked: not due, however much wall clock has passed.
+            self.assertFalse(m.periodic_refresh_due(self.ist("10:11:00"), self.ist("10:11:00"), 1,
+                                                    last_refresh_wall_ts=self.ist("10:12:00"), now=self.ist("10:12:59")))
+            self.assertTrue(m.periodic_refresh_due(None, self.ist("10:11:00"), 1))
+
+    def test_longer_interval_counts_candles(self):
+        for m in self.each_module():
+            self.assertFalse(m.periodic_refresh_due(self.ist("10:10:00"), self.ist("10:14:00"), 5))
+            self.assertTrue(m.periodic_refresh_due(self.ist("10:10:00"), self.ist("10:15:00"), 5))
+
+    def test_wall_clock_fallback_before_first_candle(self):
+        for m in self.each_module():
+            self.assertTrue(m.periodic_refresh_due(None, None, 1))
+            self.assertFalse(m.periodic_refresh_due(None, None, 1, last_refresh_wall_ts=self.ist("09:15:10"), now=self.ist("09:15:40")))
+            self.assertTrue(m.periodic_refresh_due(None, None, 1, last_refresh_wall_ts=self.ist("09:15:10"), now=self.ist("09:16:10")))
+
+    def test_latest_candle_ts_reads_last_sorted_row(self):
+        for m in self.each_module():
+            rows = [{"ts": pd.Timestamp("2026-12-02 10:10:00")}, {"ts": pd.Timestamp("2026-12-02 10:11:00")}]
+            self.assertEqual(m.latest_candle_ts(rows), self.ist("10:11:00"))
+            self.assertIsNone(m.latest_candle_ts([]))
+            self.assertIsNone(m.latest_candle_ts(None))
+
+
 class LiveRebuildThrottleTests(StrategyTestCase):
     """25 Nov 2026: a full-day rebuild on every tick batch fell 20-45 min behind the ticks."""
 
@@ -720,6 +759,18 @@ class TradeChargesFillTests(StrategyTestCase):
     def test_incomplete_records_are_left_alone(self):
         for m in self.each_module():
             self.assertNotIn("charges_rs", m.ensure_trade_charges(self.trade(exit_price=0)))
+
+    def test_live_fills_replace_signal_price_charges(self):
+        # 2 Dec: live trade 1 filled 194.30 -> 194.60 (+19.5) but kept the signal
+        # trade's charges/net (198.0 -> 195.9: net -213.81).
+        for m in self.each_module():
+            t = self.trade(run_mode="LIVE_ORDER", entry_price=194.30, exit_price=194.60, pnl_rs=19.5,
+                           charges_rs=77.31, net_pnl_rs=-213.81)
+            m.recompute_trade_charges(t)
+            expected = m.option_round_trip_charges(194.30, 194.60, 65)["total"]
+            self.assertEqual(t["charges_rs"], expected)
+            self.assertAlmostEqual(t["net_pnl_rs"], 19.5 - expected, places=2)
+            self.assertGreater(t["net_pnl_rs"], -100)   # not paper's -213.81
 
     def test_dataframe_fill_keeps_attrs_and_sums_both_trades(self):
         for m in self.each_module():
