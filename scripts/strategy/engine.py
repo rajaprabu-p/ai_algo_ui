@@ -552,6 +552,15 @@ def get_active_trailing_stages(current_time=None, stage1_triggered: bool = False
     return TRAILING_PROFIT_STAGE1
 
 
+def trailing_start_points(entry_time=None) -> float:
+    """target_profit_points on BUY events and trade records: the profit (points) at which
+    trailing starts, i.e. the first rung of the ladder active at entry. Display only.
+    (Before 3 Dec 2026 paper/backtest records showed the next rung above the trade's
+    high or exit -- 60/40 -- while live showed 30, so the column could not be compared.)"""
+    stages = get_active_trailing_stages(entry_time)
+    return float(stages[0][0]) if stages else 50.0
+
+
 def get_trailing_stop_for_profit(entry_price: float, pnl_points: float, current_stop: float, current_time=None, stage1_triggered: bool = False) -> float:
     trailing_stop = current_stop
     for profit_target, stop_profit in get_active_trailing_stages(current_time, stage1_triggered):
@@ -4037,7 +4046,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                 "exit_in_progress": False,
                 "best_price": entry_price,
                 "trailing_stop_price": 0.0,
-                "target_profit_points": float(TRAILING_PROFIT_STAGE1[0][0]) if TRAILING_PROFIT_STAGE1 else 50.0,
+                "target_profit_points": trailing_start_points(entry_time),
                 "broker_open_qty": qty,
                 "manual_or_broker_exit_detected": False,
             }
@@ -4566,7 +4575,16 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                     total_mtm_rs = realized_rs + unrealized_rs
                     trade_count = get_execution_entry_count()
                     entry_time = broker_entry.get("entry_broker_time") or broker_entry.get("entry_time") or ""
-                    trailing_status = get_trailing_profit_status(unrealized_points)
+                    # Label the rungs the broker stop has used: the trailing peak, not the
+                    # current price (3 Dec 2026: the label showed 30->10 after a pullback
+                    # while the broker stop was already at the 40->35 level).
+                    # trail_peak_points follows TRAIL_ON_CLOSE (live high for v28, candle closes for v30).
+                    label_peak = safe_float(broker_entry.get("trail_peak_points"), unrealized_points)
+                    trailing_status = get_trailing_profit_status(
+                        label_peak,
+                        current_time=now_local,
+                        stage1_triggered=bool(broker_entry.get("trailing_stop_active")),
+                    )
                     trailing_suffix = f" | trailing={trailing_status}" if trailing_status else ""
 
                     print(
@@ -4916,6 +4934,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                     )
                     synced["live_pnl_points"] = pnl_points_live
                     synced["live_pnl_points_high"] = synced["best_price"] - entry_price_actual
+                    synced["trail_peak_points"] = pnl_points_high   # [OPEN PNL] trailing label
                     current_stop = safe_float(synced.get("trailing_stop_price"), safe_float(synced.get("emergency_sl_price"), 0.0))
                     _stage1_hit = bool(synced.get("trailing_stop_active"))
                     if not _stage1_hit and safe_float(synced.get("trailing_stop_price"), 0.0) > safe_float(synced.get("emergency_sl_price"), 0.0):
@@ -6189,7 +6208,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                     "high_time": actual_entry_time_resolved,
                     "trailing_stop_active": False,
                     "trailing_stop_price": safe_float(order_meta.get("emergency_sl_price"), 0.0),
-                    "target_profit_points": float(TRAILING_PROFIT_STAGE1[0][0]) if TRAILING_PROFIT_STAGE1 else 50.0,
+                    "target_profit_points": trailing_start_points(actual_entry_time_resolved),
                     **order_meta,
                 }
             else:
@@ -8119,7 +8138,7 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
                     "mtf_exit_label": row["mtf_label"],
                     "emergency_sl_pct_used": emergency_sl_pct_used,
                     "emergency_sl_price": emergency_sl_price,
-                    "target_profit_points": next((float(pt) for pt, _ in get_active_trailing_stages(ts) if pnl_points < float(pt)), float(get_active_trailing_stages(ts)[-1][0]) if get_active_trailing_stages(ts) else 50.0),
+                    "target_profit_points": trailing_start_points(entry_ts),
                     "trailing_status": _trailing_status,
                     # Ladder step the stop was locked at (the stop in place when the exit candle opened).
                     "trailing_step": (trailing_exit_step(entry_price, sl_before_candle, ts)
@@ -8216,7 +8235,7 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
             "emergency_sl_price": emergency_sl_price,
             "trailing_stop_price": safe_float(sl, 0.0),
             "trailing_stop_active": bool(trailing_stop_active),
-            "target_profit_points": next((float(pt) for pt, _ in get_active_trailing_stages(ts) if (best_price - entry_price if best_price is not None and entry_price is not None else 0.0) < float(pt)), float(get_active_trailing_stages(ts)[-1][0]) if get_active_trailing_stages(ts) else 50.0),
+            "target_profit_points": trailing_start_points(entry_ts),
             "trailing_status": "stage2_pending" if entry_ts.strftime("%H:%M") >= TRAILING_PROFIT_STAGE2_TIME else "stage1_pending",
         }
     else:
