@@ -36,6 +36,7 @@
       body {
         font-family: Arial, sans-serif;
         margin: 2rem;
+        margin-top: 1rem;   /* less empty space above the header */
         color: var(--text-main);
         background:
           radial-gradient(circle at 10% 10%, rgba(29, 78, 216, 0.10), transparent 35%),
@@ -171,6 +172,48 @@
         white-space: nowrap;
         transition: transform 0.12s ease, background-color 0.2s ease, box-shadow 0.2s ease;
       }
+      /* Top-right header: broker (Kite) menu and user menu. */
+      .header-actions { margin-left: auto; display: flex; align-items: center; gap: 0.9rem; }
+      /* Same height and no stray margins (the global button style adds some), so the three line up. */
+      .header-actions .hdr-pill, .header-actions .hdr-logout {
+        margin: 0; height: 40px; box-sizing: border-box; padding-top: 0; padding-bottom: 0;
+        display: inline-flex; align-items: center; font-size: 0.95rem;
+      }
+      /* Left: title, then page links (plain text links, not buttons). */
+      .header-left { display: flex; align-items: center; gap: 1.6rem; flex-wrap: wrap; }
+      .header-nav { display: flex; gap: 0.4rem; }
+      .nav-link {
+        display: inline-flex; align-items: center; gap: 0.4rem;
+        padding: 0.45rem 0.7rem; border-radius: 8px;
+        color: #0b3f6e; font-weight: 600; text-decoration: none; white-space: nowrap;
+      }
+      .nav-link:hover { background: rgba(15, 118, 110, 0.10); color: #0f766e; }
+      .hdr-menu { position: relative; }
+      .hdr-menu > summary { list-style: none; cursor: pointer; user-select: none; }
+      .hdr-menu > summary::-webkit-details-marker { display: none; }
+      .hdr-pill {
+        display: inline-flex; align-items: center; gap: 0.45rem;
+        padding: 0.5rem 0.85rem; border-radius: 10px;
+        background: #f1f5f9; border: 1px solid #e2e8f0; color: #334155; font-weight: 600; white-space: nowrap;
+      }
+      .hdr-pill:hover { background: #e2e8f0; }
+      .hdr-pill[data-state="valid"] { color: #166534; background: #ecfdf5; border-color: #bbf7d0; }
+      .hdr-pill[data-state="missing"], .hdr-pill[data-state="expired"] { color: #b91c1c; background: #fef2f2; border-color: #fecaca; }
+      .hdr-icon, .hdr-caret { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .hdr-icon circle { fill: currentColor; stroke: none; }
+      .hdr-caret { width: 16px; height: 16px; opacity: 0.8; }
+      .hdr-menu[open] .hdr-caret { transform: rotate(180deg); }
+      .hdr-panel {
+        position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; min-width: 160px;
+        background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 0.7rem;
+        box-shadow: 0 10px 25px rgba(15, 23, 42, 0.15);
+      }
+      .hdr-panel-wide { width: min(380px, 90vw); }
+      .hdr-panel-title { font-weight: 700; color: #0b3f6e; margin-bottom: 0.35rem; }
+      .hdr-panel-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0.55rem 0 0.2rem; }
+      #kiteStatus { font-size: 0.85rem; overflow-wrap: anywhere; }
+      #kiteStatus:empty { display: none; }
+      .hdr-logout { display: inline-flex; align-items: center; gap: 0.4rem; white-space: nowrap; }
       .link-btn:hover {
         background: var(--btn-hover);
         transform: translateY(-1px);
@@ -373,6 +416,7 @@
       @media (max-width: 700px) {
         body { margin: 0.75rem; }
         .page-header { flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.6rem; }
+        .header-actions { gap: 0.5rem; flex-wrap: wrap; }
         .page-title { font-size: 1.5rem; }
         .site-keywords { gap: 0.4rem; margin: 0 0 0.8rem; }
         details.section > summary { font-size: 1rem; padding: 0.7rem 0.8rem; }
@@ -401,8 +445,38 @@
   </head>
   <body>
     <div class="page-header">
-      <h1 class="page-title"><span class="page-title-icon" aria-hidden="true"></span><span>RP Algo</span></h1>
-      <a href="/performance" class="link-btn">Performance &rarr;</a>
+      <div class="header-left">
+        <h1 class="page-title"><span class="page-title-icon" aria-hidden="true"></span><span>RP Algo</span></h1>
+        <nav class="header-nav" aria-label="Pages">
+          <a href="/performance" class="nav-link" target="_blank" rel="noopener" title="Opens in a new tab">
+            <svg class="hdr-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16M7 16v-5M12 16V7M17 16v-8"/></svg>
+            Performance
+          </a>
+        </nav>
+      </div>
+      <div class="header-actions">
+        <!-- Kite (broker) login: the button shows the token state; the panel has the login actions. -->
+        <details class="hdr-menu" id="brokerMenu">
+          <summary class="hdr-pill" id="brokerPill" data-state="unknown">
+            <svg class="hdr-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8.5a15 15 0 0 1 20 0M5.5 12a10 10 0 0 1 13 0M9 15.5a5 5 0 0 1 6 0"/><circle cx="12" cy="19" r="1.2"/></svg>
+            <span id="brokerPillText">Connect Broker</span>
+            <svg class="hdr-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          </summary>
+          <div class="hdr-panel hdr-panel-wide">
+            <div class="hdr-panel-title">Zerodha Kite</div>
+            <div id="kiteTokenStatus"></div>
+            <div class="hdr-panel-actions">
+              <button id="kiteLogin">Open Kite Login</button>
+              <button id="kiteLoginTest">Test Kite Login</button>
+            </div>
+            <div id="kiteStatus"></div>
+          </div>
+        </details>
+        <button id="logout" class="hdr-logout" type="button">
+          <svg class="hdr-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H4"/></svg>
+          Logout
+        </button>
+      </div>
     </div>
     <div class="site-keywords">
       <span>Categories: NIFTY Options | Backtest | Paper Trade | Live Order | Logs and PnL Analytics</span>
@@ -421,19 +495,6 @@
         </span>
       </span>
     </div>
-
-    <details class="section" open>
-      <summary>Kite Login</summary>
-      <div class="section-body">
-        <div style="margin-bottom:0.2rem">
-          <button id="logout">Logout</button>
-          <button id="kiteLogin">Open Kite Login</button>
-          <button id="kiteLoginTest">Test Kite Login</button>
-          <span id="kiteStatus" style="margin-left:1rem"></span>
-        </div>
-        <div id="kiteTokenStatus" style="margin-top:0.4rem"></div>
-      </div>
-    </details>
 
     <details id="today-section" class="section" open>
       <summary>Today</summary>
@@ -1142,7 +1203,23 @@
         if(!el || !token) return;
         el.textContent = token.message || '';
         el.className = token.state === 'valid' ? 'status-ok' : (token.state === 'unknown' ? '' : 'status-fail');
+        // Header button: green when the token is valid, red when a Kite login is needed.
+        const pill = document.getElementById('brokerPill');
+        pill.dataset.state = token.state || 'unknown';
+        pill.title = token.message || '';
+        document.getElementById('brokerPillText').textContent =
+          token.state === 'valid' ? 'Kite connected' : (token.state === 'unknown' ? 'Kite token' : 'Connect Broker');
       }
+
+      // Header menus: one open at a time; a click outside closes them.
+      document.addEventListener('click', e => {
+        document.querySelectorAll('details.hdr-menu[open]').forEach(menu => {
+          if(!menu.contains(e.target)) menu.open = false;
+        });
+      });
+      document.querySelectorAll('details.hdr-menu').forEach(menu => menu.addEventListener('toggle', () => {
+        if(menu.open) document.querySelectorAll('details.hdr-menu[open]').forEach(other => { if(other !== menu) other.open = false; });
+      }));
 
       async function loadLogs(key){
         const cfg = STRATEGIES[key];
@@ -1454,6 +1531,7 @@
         }
         const cards = [];
         const tok = j.token || {};
+        renderKiteTokenStatus(tok);
         cards.push(todayCard('Kite token', [
           ['', tok.state === 'valid' ? 'Valid' : (tok.state === 'unknown' ? 'Unknown age' : 'Login needed'),
            tok.state === 'valid' ? 'today-ok' : (tok.state === 'unknown' ? 'today-warn' : 'today-bad')],
