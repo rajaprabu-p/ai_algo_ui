@@ -2477,8 +2477,21 @@ def _read_result_file(path: str, source: str) -> dict:
     import pandas as pd
 
     sheet = "trades" if source == "backtest" else "live_trade_events"
-    out = {"trades": [], "gap_type": "", "cpr_type": ""}
+    out = {"trades": [], "gap_type": "", "cpr_type": "", "lots": None, "lot_size": None}
     try:
+        # Lot count and lot size from the file's summary sheet (every strategy file writes
+        # both), so per-lot figures stay right if LOTS or the exchange lot size changes.
+        try:
+            summary = pd.read_excel(path, sheet_name="summary")
+            metrics = dict(zip(summary["metric"].astype(str), summary["value"]))
+        except Exception:
+            metrics = {}
+        file_lots = pd.to_numeric(metrics.get("lots"), errors="coerce")
+        file_lot_size = pd.to_numeric(metrics.get("lot_size"), errors="coerce")
+        out["lots"] = int(file_lots) if pd.notna(file_lots) and file_lots > 0 else None
+        out["lot_size"] = int(file_lot_size) if pd.notna(file_lot_size) and file_lot_size > 0 else None
+        out["gap_type"] = "" if pd.isna(metrics.get("gap_type")) else str(metrics.get("gap_type") or "")
+        out["cpr_type"] = "" if pd.isna(metrics.get("cpr_type")) else str(metrics.get("cpr_type") or "")
         frame = pd.read_excel(path, sheet_name=sheet)
         for _, r in frame.iterrows():
             if pd.isna(r.get("pnl_rs")):
@@ -2506,13 +2519,63 @@ def _read_result_file(path: str, source: str) -> dict:
                 "net_pnl_rs": None if net is None or pd.isna(net) else float(net),
                 "charges_estimated": estimated,
             })
-        summary = pd.read_excel(path, sheet_name="summary")
-        metrics = dict(zip(summary["metric"].astype(str), summary["value"]))
-        out["gap_type"] = "" if pd.isna(metrics.get("gap_type")) else str(metrics.get("gap_type") or "")
-        out["cpr_type"] = "" if pd.isna(metrics.get("cpr_type")) else str(metrics.get("cpr_type") or "")
+            out["trades"][-1].update(per_lot_fields(out["trades"][-1], r.get("qty"), out["lots"], out["lot_size"]))
     except Exception:
         pass
     _PERF_CACHE[path] = (mtime, out)
+    return out
+
+
+def trade_lot_count(qty, file_lots, lot_size) -> int:
+    """Lots a trade was taken with: its quantity / the file's lot size, else the file's
+    lot count, else 1 (never below 1)."""
+    try:
+        q = float(qty)
+    except (TypeError, ValueError):
+        q = 0.0
+    if q > 0 and lot_size:
+        return max(1, int(round(q / float(lot_size))))
+    return max(1, int(file_lots or 1))
+
+
+def per_lot_fields(trade: dict, qty, file_lots, lot_size) -> dict:
+    """lots, qty and the trade's P&L as if taken with 1 lot (pnl_rs_lot / net_pnl_rs_lot).
+
+    Charges are recomputed for one lot from the prices (brokerage is per order, so
+    charges do not scale with lots); without prices the net is divided like the gross.
+    """
+    lots = trade_lot_count(qty, file_lots, lot_size)
+    try:
+        q = float(qty)
+    except (TypeError, ValueError):
+        q = 0.0
+    if not q > 0:
+        q = float(lot_size or 0) * lots
+    gross_lot = round(trade["pnl_rs"] / lots, 2)
+    net = trade.get("net_pnl_rs")
+    net_lot = None
+    if net is not None:
+        charges_lot = estimate_trade_charges(trade.get("entry_price"), trade.get("exit_price"), q / lots) if q > 0 else None
+        net_lot = round(gross_lot - charges_lot, 2) if charges_lot is not None else round(net / lots, 2)
+    return {"lots": lots, "qty": int(q) if q > 0 else None, "pnl_rs_lot": gross_lot, "net_pnl_rs_lot": net_lot}
+
+
+PNL_SCALES = ("actual", "lot")   # Performance page: rupees as traded, or as if every trade was 1 lot
+
+
+def scale_days(days: list, scale: str) -> list:
+    """Days with each trade's P&L as traded (scale "actual") or per lot (scale "lot")."""
+    if scale != "lot":
+        return days
+    out = []
+    for d in days:
+        trades = []
+        for t in d["trades"]:
+            if "pnl_rs_lot" not in t:
+                trades.append(t)
+                continue
+            trades.append({**t, "pnl_rs": t["pnl_rs_lot"], "net_pnl_rs": t["net_pnl_rs_lot"], "lots": 1})
+        out.append({**d, "trades": trades})
     return out
 
 
@@ -2618,6 +2681,7 @@ def compute_performance(days: list, basis: str = "") -> dict:
             "side": t.get("side", ""), "symbol": t.get("symbol", ""),
             "entry_price": t.get("entry_price"), "exit_price": t.get("exit_price"),
             "pnl_points": t.get("pnl_points"), "pnl": round(t[key], 2), "exit_reason": t.get("exit_reason", ""),
+            "lots": int(t.get("lots") or 1),
         } for t in sorted(d["trades"], key=lambda t: str(t.get("entry_time", "")))]
         rolling = round(pnl + sum(x["pnl"] for x in daily[-(ROLLING_DAYS - 1):]), 2)   # this day + the 9 before
         daily.append({"date": d["date"], "weekday": weekday, "pnl": pnl, "equity": equity, "drawdown": drawdown,
@@ -2625,6 +2689,8 @@ def compute_performance(days: list, basis: str = "") -> dict:
                       "gross": gross, "charges": round(gross - pnl, 2) if basis == "net" else None,
                       "rolling": rolling,
                       "trades": len(d["trades"]), "gap_type": d.get("gap_type") or "", "cpr_type": d.get("cpr_type") or "",
+                      # Most lots traded that day (return % uses capital per lot x lots).
+                      "lots": max((int(t.get("lots") or 1) for t in d["trades"]), default=1),
                       "trade_list": trade_list})
 
     pnls = [t[key] for t in all_trades]
@@ -2653,6 +2719,8 @@ def compute_performance(days: list, basis: str = "") -> dict:
         "longest_losing_trades": longest_run(t[key] <= 0 for t, _ in ordered),
         "drawdown_recovery": drawdown_recovery(daily),
         "rolling_days": ROLLING_DAYS,
+        "lots_min": min((d["lots"] for d in daily), default=1),
+        "lots_max": max((d["lots"] for d in daily), default=1),
         "charges": round(sum(t["pnl_rs"] - t["net_pnl_rs"] for t in all_trades), 2) if basis == "net" else None,
         # Trades whose file had no charges column: their charges were estimated here.
         "charges_estimated_trades": sum(1 for t in all_trades if t.get("charges_estimated")) if basis == "net" else 0,
@@ -2801,6 +2869,12 @@ def performance_groups(log_dir: str) -> list:
     return group_list
 
 
+def _scale_arg() -> str:
+    """?scale=lot (per-lot P&L) or actual (default)."""
+    value = request.args.get("scale", "") or ""
+    return value if value in PNL_SCALES else "actual"
+
+
 def _date_arg(name: str) -> str:
     value = request.args.get(name, "") or ""
     return value if DATE_RE.fullmatch(value) else ""
@@ -2832,11 +2906,14 @@ def api_performance():
         # most days, then the most recent.
         candidates.sort(key=lambda g: (g["settings"].endswith("(csv)"), g["days"], g["last"]), reverse=True)
         settings = candidates[0]["settings"] if candidates else ""
+    scale = _scale_arg()
     result = None
     if settings:
-        result = compute_performance(collect_performance_days(log_dir, source, variant, settings, date_from, date_to))
+        result = compute_performance(scale_days(
+            collect_performance_days(log_dir, source, variant, settings, date_from, date_to), scale))
     return jsonify({"ok": True, "groups": group_list,
-                    "selected": {"source": source, "variant": variant, "settings": settings, "from": date_from, "to": date_to},
+                    "selected": {"source": source, "variant": variant, "settings": settings, "from": date_from, "to": date_to,
+                                 "scale": scale},
                     "result": result, "holidays": load_market_holidays()})
 
 
@@ -2925,11 +3002,13 @@ def api_performance_compare_settings():
         b = next((n for n in names if n != a), "")
     comparison = None
     if a and b:
+        scale = _scale_arg()
         comparison = compare_settings_days(
-            collect_performance_days(log_dir, source, variant, a, date_from, date_to),
-            collect_performance_days(log_dir, source, variant, b, date_from, date_to))
+            scale_days(collect_performance_days(log_dir, source, variant, a, date_from, date_to), scale),
+            scale_days(collect_performance_days(log_dir, source, variant, b, date_from, date_to), scale))
     return jsonify({"ok": True, "groups": group_list,
-                    "selected": {"source": source, "variant": variant, "a": a, "b": b, "from": date_from, "to": date_to},
+                    "selected": {"source": source, "variant": variant, "a": a, "b": b, "from": date_from, "to": date_to,
+                                 "scale": _scale_arg()},
                     "comparison": comparison})
 
 
@@ -2970,11 +3049,14 @@ def api_performance_paper_vs_backtest():
                      if backtest_settings else [])
 
     include_late = request.args.get("include_late") == "1"
-    comparison = compare_paper_backtest(paper_days, backtest_days, include_late) if paper_days and backtest_days else None
+    scale = _scale_arg()
+    comparison = (compare_paper_backtest(scale_days(paper_days, scale), scale_days(backtest_days, scale), include_late)
+                  if paper_days and backtest_days else None)
     return jsonify({"ok": True, "groups": group_list,
                     "selected": {"variant": variant, "pair": pair, "actual": actual, "reference": reference,
                                  "paper_settings": paper_settings, "include_late": include_late,
-                                 "backtest_settings": backtest_settings, "from": date_from, "to": date_to},
+                                 "backtest_settings": backtest_settings, "from": date_from, "to": date_to,
+                                 "scale": scale},
                     "comparison": comparison})
 
 

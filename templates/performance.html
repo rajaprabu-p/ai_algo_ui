@@ -299,8 +299,11 @@
     </label>
     <label>From <input type="date" id="from" /></label>
     <label>To <input type="date" id="to" /></label>
-    <label title="Capital kept for 1 lot; used for the return and drawdown percentages">Capital (₹)
+    <label title="Capital kept for 1 lot. Return and drawdown % use this × the lots traded that day">Capital per lot (₹)
       <input type="number" id="capital" min="1000" step="1000" value="25000" style="width:7.5em" />
+    </label>
+    <label title="Actual: rupees as traded. Per lot: every trade as if taken with 1 lot (charges recomputed for 1 lot), to compare periods traded with different lot counts">P&amp;L
+      <select id="scale"><option value="actual">Actual (as traded)</option><option value="lot">Per lot</option></select>
     </label>
     <label id="source-label">Source
       <select id="source"><option value="backtest">Backtest</option><option value="paper">Paper trading</option><option value="live">Live trading</option></select>
@@ -593,6 +596,7 @@
                                                 tradeWins: 0, tradeLosses: 0, map: {}});
         const g = byMonth.get(key);
         g.pnl += d.pnl; g.days += 1; g.trades += d.trades; g.wins += d.pnl > 0 ? 1 : 0; g.map[d.date] = d;
+        (g.list = g.list || []).push(d);
         // Trade wins/losses on the same P&L basis as the "Win rate" tile (loss = zero or below).
         (d.trade_list || []).forEach(t => { if(t.pnl > 0) g.tradeWins += 1; else g.tradeLosses += 1; });
         g.gross += dayGross(d);
@@ -615,11 +619,11 @@
         btn.append(`${MONTHS[mo - 1].slice(0, 3)} ${y} (${m.days})`);
         // Gross (before charges); charges and net are in the hover text and the month summary.
         // (%) = return on capital, the same figure as the month summary: on net (or before-charges) P&L.
-        const monthReturn = fmtPct(100 * m.pnl / capital());
+        const monthReturn = fmtPct(returnPct(m.list));
         btn.appendChild(el('span', {class: 'amt ' + (m.gross > 0 ? 'good' : m.gross < 0 ? 'bad' : '')}, `${fmtRs(m.gross)} (${monthReturn})`));
         btn.title = `${MONTHS[mo - 1]} ${y}: gross ${fmtRs(m.gross)}` +
           (m.charges !== null ? ` · charges ${fmtRs(-m.charges)} · net ${fmtRs(m.pnl)}` : ' (before charges)') +
-          ` · return ${monthReturn} on ${fmtPlain(capital())}`;
+          ` · return ${monthReturn} on ${capitalText(m.list)}`;
         // A month click also filters the daily results table; clicking the filtered month again shows all days.
         btn.addEventListener('click', () => {
           dailyMonth = dailyMonth === key ? null : key;
@@ -651,7 +655,7 @@
         (g.charges === null ? ` · month total ${fmtRs(g.pnl)} (before charges)`
           : ` · month gross ${fmtRs(g.gross)} · charges ${fmtRs(-g.charges)} · net ${fmtRs(g.pnl)}`) +
         // Same capital setting as the "Return on capital" tile, on the month's net (or before-charges) total.
-        ` · return ${fmtPct(100 * g.pnl / capital())} on ${fmtPlain(capital())}`);
+        ` · return ${fmtPct(returnPct(g.list))} on ${capitalText(g.list)}`);
 
       const head = el('div', {class: 'cal-head'});
       ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].forEach(w => head.appendChild(el('div', {}, w)));
@@ -856,6 +860,7 @@
         variant: document.getElementById('variant').value,
         settings: keepSettings ? (document.getElementById('settings').value || '') : '',
         from: document.getElementById('from').value, to: document.getElementById('to').value,
+        scale: pnlScale(),
       });
       let j;
       try {
@@ -881,6 +886,17 @@
       return Number.isFinite(n) && n > 0 ? n : DEFAULT_CAPITAL;
     }
     const fmtPct = n => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n).toFixed(1) + '%';
+    const pnlScale = () => document.getElementById('scale').value === 'lot' ? 'lot' : 'actual';
+    // Return % on capital per lot × the lots traded each day: the sum of each day's P&L over
+    // that day's capital, so days traded with more lots are measured against more capital.
+    const dayLots = d => Math.max(1, Number(d.lots) || 1);
+    const returnPct = days => 100 * days.reduce((a, d) => a + d.pnl / (capital() * dayLots(d)), 0);
+    // "₹25,000" with one lot, "₹25,000 per lot (1–2 lots)" when the lots differ.
+    function capitalText(days){
+      const lots = days.map(dayLots), lo = Math.min(...lots, 1e9), hi = Math.max(...lots, 1);
+      if(!days.length || hi <= 1) return fmtPlain(capital());
+      return `${fmtPlain(capital())} per lot (${lo === hi ? hi : lo + '–' + hi} lots)`;
+    }
     let lastResult = null;
 
     function render(result){
@@ -911,7 +927,14 @@
           : source === 'paper'
             ? `Paper trading, net of estimated charges (total charges ${fmtPlain(k.charges)}).` + estimatedNote
             : `Net of backtest slippage and charges (total charges ${fmtPlain(k.charges)}).` + estimatedNote;
+      basis.textContent += pnlScale() === 'lot'
+        ? ' Per lot: every trade shown as if taken with 1 lot (charges recomputed for 1 lot).'
+        : (k.lots_max > 1 ? ` As traded: ${k.lots_min === k.lots_max ? k.lots_max : k.lots_min + '–' + k.lots_max} lots; switch P&L to "Per lot" to compare periods.` : '');
       const isNet = k.basis === 'net';
+      const totalReturn = returnPct(result.daily);
+      // Drawdown % against the capital in use on the drawdown's lowest day.
+      const ddDay = result.daily.reduce((w, d) => (w === null || d.drawdown < w.drawdown ? d : w), null);
+      const ddLots = ddDay ? dayLots(ddDay) : 1;
       kpis.replaceChildren(
         // Gross − charges = net, left to right. Net only when every trade has charges;
         // otherwise the total is before charges and says so.
@@ -926,9 +949,9 @@
         tile('Max drawdown', fmtRs(k.max_drawdown), k.max_drawdown < 0 ? 'bad' : '', `worst day ${fmtRs(k.worst_day)}`),
         tile('Avg per trade', fmtRs(k.avg_per_trade), k.avg_per_trade >= 0 ? 'good' : 'bad', `best day ${fmtRs(k.best_day)}`),
         tile('Trading days', String(k.trading_days), '', `${k.losing_days} losing day(s)`),
-        tile('Return on capital', fmtPct(100 * k.net_pnl / capital()), k.net_pnl >= 0 ? 'good' : 'bad',
-             `on ${fmtPlain(capital())} · max drawdown ${fmtPct(100 * k.max_drawdown / capital())}` +
-             (k.trading_days ? ` · ${fmtPct(100 * k.net_pnl / k.trading_days * 21 / capital())} per 21 trading days` : '')),
+        tile('Return on capital', fmtPct(totalReturn), k.net_pnl >= 0 ? 'good' : 'bad',
+             `on ${capitalText(result.daily)} · max drawdown ${fmtPct(100 * k.max_drawdown / (capital() * ddLots))}` +
+             (k.trading_days ? ` · ${fmtPct(totalReturn / k.trading_days * 21)} per 21 trading days` : '')),
         tile('Longest losing run', `${k.longest_losing_days} day(s)`, '',
              `${k.longest_losing_trades} losing trade(s) in a row · worst drawdown ` +
              (k.max_drawdown >= 0 ? 'none'
@@ -1026,7 +1049,8 @@
       const box = document.getElementById('compare');
       box.classList.add('loading');
       const common = {source: document.getElementById('source').value,
-                      from: document.getElementById('from').value, to: document.getElementById('to').value};
+                      from: document.getElementById('from').value, to: document.getElementById('to').value,
+                      scale: pnlScale()};
       let res;
       try {
         res = await Promise.all(CMP.map(async c => {
@@ -1079,6 +1103,7 @@
         backtest_settings: keepSettings ? (document.getElementById('settings-backtest').value || '') : '',
         include_late: document.getElementById('include-late').checked ? '1' : '0',
         pair: document.getElementById('pvb-pair').value,
+        scale: pnlScale(),
       });
       let j;
       try {
@@ -1203,6 +1228,7 @@
         source, variant, from: document.getElementById('from').value, to: document.getElementById('to').value,
         a: keepSettings ? (document.getElementById('settings-a').value || '') : '',
         b: keepSettings ? (document.getElementById('settings-b').value || '') : '',
+        scale: pnlScale(),
       });
       let j;
       try {
@@ -1421,6 +1447,11 @@
     });
 
     try { const c = Number(localStorage.getItem('perfCapital')); if(c > 0) document.getElementById('capital').value = c; } catch(e) {}
+    try { if(localStorage.getItem('perfScale') === 'lot') document.getElementById('scale').value = 'lot'; } catch(e) {}
+    document.getElementById('scale').addEventListener('change', () => {
+      try { localStorage.setItem('perfScale', pnlScale()); } catch(e) {}
+      load(true);   // same selection, P&L recomputed on the server
+    });
     document.getElementById('capital').addEventListener('change', () => {
       try { localStorage.setItem('perfCapital', String(capital())); } catch(e) {}
       if(view === 'single' && lastResult) render(lastResult);

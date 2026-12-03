@@ -93,6 +93,40 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(sum(x["pnl"] for x in tl), day["pnl"])
 
 
+class LotScaleTests(unittest.TestCase):
+    def test_trade_lot_count(self):
+        c = webapp.trade_lot_count
+        self.assertEqual(c(130, 1, 65), 2)       # quantity / the file's lot size wins
+        self.assertEqual(c(75, 1, 75), 1)        # another exchange lot size
+        self.assertEqual(c(None, 3, None), 3)    # no quantity: the file's lot count
+        self.assertEqual(c(0, None, None), 1)    # nothing known: 1
+
+    def test_per_lot_fields_recompute_charges_for_one_lot(self):
+        entry, exit_ = 144.90, 179.70
+        one = {"pnl_rs": 2262.0, "entry_price": entry, "exit_price": exit_}
+        one["net_pnl_rs"] = round(2262.0 - webapp.estimate_trade_charges(entry, exit_, 65), 2)
+        two = {"pnl_rs": 4524.0, "entry_price": entry, "exit_price": exit_}
+        two["net_pnl_rs"] = round(4524.0 - webapp.estimate_trade_charges(entry, exit_, 130), 2)
+        f2 = webapp.per_lot_fields(two, 130, 2, 65)
+        self.assertEqual((f2["lots"], f2["qty"], f2["pnl_rs_lot"]), (2, 130, 2262.0))
+        self.assertEqual(f2["net_pnl_rs_lot"], one["net_pnl_rs"])   # not half of the 2-lot net
+        # No prices: the net is divided like the gross.
+        f = webapp.per_lot_fields({"pnl_rs": 200.0, "net_pnl_rs": 100.0}, None, 2, None)
+        self.assertEqual((f["pnl_rs_lot"], f["net_pnl_rs_lot"]), (100.0, 50.0))
+
+    def test_scale_days_and_daily_lots(self):
+        a = dict(t(2000, 1900, entry="2026-10-05 09:30:00"), lots=2, pnl_rs_lot=1000.0, net_pnl_rs_lot=925.0)
+        b = dict(t(500, 450, entry="2026-10-06 09:30:00"), lots=1, pnl_rs_lot=500.0, net_pnl_rs_lot=450.0)
+        days = [{"date": "2026-10-05", "trades": [a]}, {"date": "2026-10-06", "trades": [b]}]
+        actual = webapp.compute_performance(webapp.scale_days(days, "actual"))
+        self.assertEqual([d["lots"] for d in actual["daily"]], [2, 1])
+        self.assertEqual((actual["kpis"]["net_pnl"], actual["kpis"]["lots_min"], actual["kpis"]["lots_max"]), (2350.0, 1, 2))
+        per_lot = webapp.compute_performance(webapp.scale_days(days, "lot"))
+        self.assertEqual([d["lots"] for d in per_lot["daily"]], [1, 1])
+        self.assertEqual((per_lot["kpis"]["gross_pnl"], per_lot["kpis"]["net_pnl"]), (1500.0, 1375.0))
+        self.assertEqual(days[0]["trades"][0]["pnl_rs"], 2000)   # input left unchanged
+
+
 class LiveFilesTests(unittest.TestCase):
     def test_all_settings_for_paper_and_live_only(self):
         import shutil
