@@ -5115,6 +5115,9 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
             broker_trade.update(broker_exit_report_fields(
                 broker_entry, exit_reason, actual_entry_price, actual_exit_price, _exit_mtf, exit_time))
             broker_trade["trailing_status"] = get_execution_trailing_status({}, broker_trade)
+            # high_points / giveback_points / charges_rs / net_pnl_rs, as on every other
+            # closed trade (3 Dec 2026: broker-stop exits had none in the live Excel).
+            ensure_trade_charges(broker_trade)
 
             sell_event_row = format_live_event_row(
                 event_type="SELL",

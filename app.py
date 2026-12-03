@@ -3222,6 +3222,22 @@ def parse_trade_details_from_xlsx(safe_name: str, row_limit: int = 200) -> tuple
             total_charges_rs = round(float(sum(per_trade)), 2)
             total_net_pnl_rs = round(total_pnl_rs - total_charges_rs, 2)
 
+    # Files whose trades lack high_points / giveback_points (live broker-stop exits
+    # before 3 Dec 2026) get them from the trade's high, entry and exit prices.
+    if 'high_during_trade' in cols_map and 'entry_price' in cols_map:
+        high = pd.to_numeric(trade_df[cols_map['high_during_trade']], errors='coerce')
+        entry = pd.to_numeric(trade_df[cols_map['entry_price']], errors='coerce')
+        exit_ = (pd.to_numeric(trade_df[cols_map['exit_price']], errors='coerce')
+                 if 'exit_price' in cols_map else pd.Series(float('nan'), index=trade_df.index))
+        high = high.where(~(high < entry), entry).where(~(exit_ > high), exit_)   # same rules as the strategy
+        for name, derived in (('high_points', high - entry), ('giveback_points', high - exit_)):
+            if name not in cols_map:
+                trade_df[name] = float('nan')
+                cols_map[name] = name
+            col = cols_map[name]
+            current = pd.to_numeric(trade_df[col], errors='coerce')
+            trade_df[col] = current.where(current.notna(), derived.round(2))
+
     preferred_cols = [
         'entry_time', 'entry_reason', 'exit_time', 'side', 'option_symbol',
         'entry_spot', 'signal_spot_price', 'exit_spot',
