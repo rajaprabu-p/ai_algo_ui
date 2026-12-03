@@ -390,6 +390,42 @@ class TodayEndpointTests(unittest.TestCase):
         self.assertIn("loadTodayPanel", html)
 
 
+
+class PaperVsLiveTests(unittest.TestCase):
+    def test_compares_latest_live_day_and_picked_day(self):
+        import shutil
+        import tempfile
+
+        import pandas as pd
+
+        tmp = tempfile.mkdtemp(prefix="paper_live_")
+        try:
+            def write(name, rows):
+                pd.DataFrame(rows).to_excel(os.path.join(tmp, name), sheet_name="live_trade_events", index=False)
+            row = {"side": "PE", "option_symbol": "NIFTY25600PE", "entry_time": "2026-12-02 09:40:02",
+                   "exit_time": "2026-12-02 09:52:00", "entry_price": 194.30, "exit_price": 194.60,
+                   "pnl_points": 0.3, "exit_reason": "LOW_MFE_EXIT"}
+            later = dict(row, entry_time="2026-12-02 10:19:00", exit_time="2026-12-02 10:50:00")
+            write("papertrade_02122026_092500_mtf5min_mfe_max2_sl25_v28.xlsx", [row, later])
+            write("papertrade_02122026_092500_mtf5min_mfe_max2_sl25_v30.xlsx", [row])
+            write("livetrade_02122026_094003_mtf5min_mfe_max2_sl25_v28.xlsx",
+                  [dict(row, entry_price=198.0), dict(later, entry_time="2026-12-02 10:12:59")])
+            write("livetrade_01122026_092603_mtf5min_mfe_max2_sl25_v28.xlsx",
+                  [dict(row, entry_time="2026-12-01 09:26:02", exit_time="2026-12-01 09:29:50")])
+            r = webapp.paper_vs_live_report(tmp, "", "2026-12-03")
+            self.assertEqual(r["trade_date"], "2026-12-02")             # latest live day by default
+            self.assertEqual(list(r["variants"]), ["v28"])              # only the variant that traded live
+            v28 = r["variants"]["v28"]
+            self.assertEqual((v28["verdict"], v28["paper_trades"], v28["live_trades"]), ("DIFFERENT", 2, 2))
+            self.assertIn("paper PE at 10:19 has no matching live trade", v28["issues"])
+            self.assertIn("PE 09:40: entry price -3.70 pts", v28["drifts"])   # fill gap = drift, not issue
+            picked = webapp.paper_vs_live_report(tmp, "2026-12-01", "2026-12-03")
+            self.assertEqual(picked["variants"]["v28"]["verdict"], "NO_PAPER_TRADES")
+            self.assertEqual(webapp.paper_vs_live_report(tmp, "2026-11-28", "2026-12-03")["variants"], {})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()
 

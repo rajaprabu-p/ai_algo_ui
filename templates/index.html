@@ -422,6 +422,19 @@
       </span>
     </div>
 
+    <details class="section" open>
+      <summary>Kite Login</summary>
+      <div class="section-body">
+        <div style="margin-bottom:0.2rem">
+          <button id="logout">Logout</button>
+          <button id="kiteLogin">Open Kite Login</button>
+          <button id="kiteLoginTest">Test Kite Login</button>
+          <span id="kiteStatus" style="margin-left:1rem"></span>
+        </div>
+        <div id="kiteTokenStatus" style="margin-top:0.4rem"></div>
+      </div>
+    </details>
+
     <details id="today-section" class="section" open>
       <summary>Today</summary>
       <div class="section-body">
@@ -450,19 +463,6 @@
           ▲ below a candle = CE bought, ▼ above a candle = PE bought, ● = exit (green profit, red loss), ○ = still open.
           A marker with a thick outline is a LIVE_ORDER trade; the others are paper trades.
         </div>
-      </div>
-    </details>
-
-    <details class="section" open>
-      <summary>Kite Login</summary>
-      <div class="section-body">
-        <div style="margin-bottom:0.2rem">
-          <button id="logout">Logout</button>
-          <button id="kiteLogin">Open Kite Login</button>
-          <button id="kiteLoginTest">Test Kite Login</button>
-          <span id="kiteStatus" style="margin-left:1rem"></span>
-        </div>
-        <div id="kiteTokenStatus" style="margin-top:0.4rem"></div>
       </div>
     </details>
 
@@ -1365,7 +1365,28 @@
       const PARITY_LABELS = {
         MATCH: ['MATCH', 'today-ok'], DIFFERENT: ['DIFFERENT', 'today-bad'], ERROR: ['ERROR', 'today-bad'],
         NO_PAPER_TRADES: ['No paper trades', 'today-warn'], NO_TRADES: ['No trades', 'today-muted'],
+        NO_LIVE_TRADES: ['No live trades', 'today-warn'],
       };
+
+      // Paper vs live card: worked out from the Excel files on every refresh (nothing to run).
+      // '' = the latest day with a live session; a picked date survives the 15 s refresh.
+      let paperLiveDate = '';
+      function paperLiveControls(pl, today){
+        const controls = document.createElement('div');
+        controls.className = 'today-run';
+        const input = document.createElement('input');
+        input.type = 'date';
+        input.id = 'paper-live-date';
+        input.max = today || '';
+        input.value = paperLiveDate || (pl && pl.trade_date) || '';
+        input.addEventListener('change', () => { paperLiveDate = input.value; input.blur(); loadTodayPanel(); });
+        const latest = document.createElement('button');
+        latest.textContent = 'Latest live day';
+        latest.disabled = !paperLiveDate;
+        latest.addEventListener('click', () => { paperLiveDate = ''; loadTodayPanel(); });
+        controls.append(input, latest);
+        return controls;
+      }
 
       // Paper vs backtest check started from the card: the chosen date survives the 15 s refresh.
       let parityRunDate = '';
@@ -1420,11 +1441,11 @@
       async function loadTodayPanel(){
         const grid = document.getElementById('today-grid');
         // Do not rebuild the cards while the check's date picker is in use.
-        if(document.activeElement && ['parity-run-date', 'live-autostart-select'].includes(document.activeElement.id)) return;
+        if(document.activeElement && ['parity-run-date', 'paper-live-date', 'live-autostart-select'].includes(document.activeElement.id)) return;
         const updated = document.getElementById('today-updated');
         let j;
         try {
-          const r = await fetch('/api/today');
+          const r = await fetch('/api/today' + (paperLiveDate ? '?paper_live_date=' + encodeURIComponent(paperLiveDate) : ''));
           j = await r.json();
           if(!r.ok || !j.ok) throw new Error(j.msg || ('HTTP ' + r.status));
         } catch(error) {
@@ -1558,6 +1579,29 @@
           cards.push(todayCard('Paper vs backtest', [['', 'No report yet', 'today-muted']]));
         }
         cards[cards.length - 1].appendChild(parityRunControls(j.parity_run, j.date));
+
+        // Paper vs live: same verdicts as paper vs backtest, for the variant(s) that traded live that day.
+        // Live fills at the broker's price, so price gaps are drifts, not issues.
+        const pl = j.paper_live || {};
+        const plRows = [];
+        const plVariants = Object.entries(pl.variants || {});
+        plVariants.forEach(([v, r]) => {
+          let [vLabel, vCls] = PARITY_LABELS[r.verdict] || [r.verdict, 'today-muted'];
+          const issues = r.issues || [], drifts = r.drifts || [];
+          const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+          const counts = [issues.length ? plural(issues.length, 'issue') : '', drifts.length ? plural(drifts.length, 'drift') : ''].filter(Boolean);
+          if(vCls === 'today-ok' && Number(r.max_price_drift || 0) > 5) vCls = 'today-warn';
+          plRows.push({fold: 'paper-live-' + v,
+            items: issues.map(issue => ['', issue, '']).concat(drifts.map(d => ['', '~ ' + d, 'today-muted'])),
+            summary: [v, vLabel + (counts.length ? ` (${counts.join(', ')})` : ''), vCls]});
+          plRows.push(['', `Paper ${r.paper_trades || 0} trade(s) · live ${r.live_trades || 0} trade(s)`, 'today-muted']);
+        });
+        if(pl.error) plRows.push(['', 'Could not compare: ' + pl.error, 'today-bad']);
+        else if(!plVariants.length) plRows.push(['', pl.trade_date ? 'No live session on this day' : 'No live sessions yet', 'today-muted']);
+        let plDate = pl.trade_date || '';
+        try { if(plDate) plDate = new Date(plDate + 'T00:00').toLocaleDateString(undefined, {day: 'numeric', month: 'short'}); } catch(e) {}
+        cards.push(todayCard('Paper vs live' + (plDate ? ' · ' + plDate : ''), plRows));
+        cards[cards.length - 1].appendChild(paperLiveControls(pl, j.date));
 
         grid.replaceChildren(...cards);
         updated.textContent = 'Updated ' + new Date().toLocaleTimeString() + ' (refreshes every 15 seconds)';
@@ -2858,8 +2902,12 @@
         document.getElementById('pnlRows').textContent = String(j.total_rows ?? '-');
         document.getElementById('pnlRs').textContent = Number(j.summary?.total_pnl_rs ?? 0).toFixed(2);
         const noCharges = Number(j.summary?.files_without_charges ?? 0);
+        const estCharges = Number(j.summary?.files_charges_estimated ?? 0);
+        const chargeNotes = [];
+        if(estCharges) chargeNotes.push(`estimated for ${estCharges} file(s)`);
+        if(noCharges) chargeNotes.push(`${noCharges} file(s) without charges`);
         document.getElementById('pnlCharges').textContent = Number(j.summary?.total_charges_rs ?? 0).toFixed(2) +
-          (noCharges ? ` (${noCharges} file(s) without charges)` : '');
+          (chargeNotes.length ? ` (${chargeNotes.join(', ')})` : '');
         document.getElementById('pnlNet').textContent = Number(j.summary?.total_net_pnl_rs ?? j.summary?.total_pnl_rs ?? 0).toFixed(2);
         document.getElementById('pnlPts').textContent = Number(j.summary?.total_pnl_points ?? 0).toFixed(2);
         document.getElementById('pnlWins').textContent = String(j.summary?.win_trades ?? '-');

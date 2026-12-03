@@ -90,8 +90,19 @@ def _naive(series: pd.Series) -> pd.Series:
 
 def load_paper_trades(log_dir: Path, trade_day: date, variant: str) -> tuple[pd.DataFrame, list[str]]:
     """All paper trades of the day for one variant (merged across restarted sessions)."""
-    pattern = re.compile(rf"^papertrade_{trade_day:%d%m%Y}_\d{{6}}_.*_{re.escape(variant)}\.xlsx$")
-    files = sorted(p for p in log_dir.glob(f"papertrade_{trade_day:%d%m%Y}_*.xlsx") if pattern.match(p.name))
+    return load_session_trades(log_dir, trade_day, variant, "papertrade")
+
+
+def load_live_trades(log_dir: Path, trade_day: date, variant: str) -> tuple[pd.DataFrame, list[str]]:
+    """All LIVE_ORDER trades of the day for one variant (same Excel layout as paper; used by the
+    dashboard's Paper vs live card)."""
+    return load_session_trades(log_dir, trade_day, variant, "livetrade")
+
+
+def load_session_trades(log_dir: Path, trade_day: date, variant: str, prefix: str) -> tuple[pd.DataFrame, list[str]]:
+    """Trades of the day from <prefix>_<ddmmyyyy>_<hhmmss>_..._<variant>.xlsx files, merged."""
+    pattern = re.compile(rf"^{prefix}_{trade_day:%d%m%Y}_\d{{6}}_.*_{re.escape(variant)}\.xlsx$")
+    files = sorted(p for p in log_dir.glob(f"{prefix}_{trade_day:%d%m%Y}_*.xlsx") if pattern.match(p.name))
     frames = []
     for path in files:
         try:
@@ -199,15 +210,20 @@ def backtest_slippage(metrics: dict) -> tuple[float, float]:
     return (float(match.group(1)), float(match.group(2))) if match else (0.0, 0.0)
 
 
-def compare(paper: pd.DataFrame, backtest: pd.DataFrame, entry_slip: float = 0.0, exit_slip: float = 0.0) -> dict:
-    """Pair trades and list the differences. Pure function (no I/O) so it can be unit-tested."""
+def compare(paper: pd.DataFrame, backtest: pd.DataFrame, entry_slip: float = 0.0, exit_slip: float = 0.0,
+            name: str = "paper", ref_name: str = "backtest") -> dict:
+    """Pair trades and list the differences. Pure function (no I/O) so it can be unit-tested.
+
+    name / ref_name only change the wording (the Paper vs live card passes "paper", "live");
+    the result keys stay paper / backtest.
+    """
     if paper.empty and backtest.empty:
         return {"verdict": "NO_TRADES", "pairs": [], "only_paper": [], "only_backtest": [], "issues": [],
                 "drifts": [], "max_price_drift": 0.0}
     if paper.empty:
-        return {"verdict": "NO_PAPER_TRADES", "pairs": [], "only_paper": [],
+        return {"verdict": f"NO_{name.upper()}_TRADES", "pairs": [], "only_paper": [],
                 "only_backtest": [_trade_row(t) for _, t in backtest.iterrows()],
-                "issues": ["backtest traded but no paper trades were found for this day"],
+                "issues": [f"{ref_name} traded but no {name} trades were found for this day"],
                 "drifts": [], "max_price_drift": 0.0}
 
     used_bt: set[int] = set()
@@ -223,7 +239,7 @@ def compare(paper: pd.DataFrame, backtest: pd.DataFrame, entry_slip: float = 0.0
                 best, best_gap = j, gap
         if best is None:
             only_paper.append(_trade_row(p))
-            issues.append(f"paper {p['side']} at {p['entry_time']:%H:%M} has no matching backtest trade")
+            issues.append(f"{name} {p['side']} at {p['entry_time']:%H:%M} has no matching {ref_name} trade")
             continue
         used_bt.add(best)
         b = backtest.loc[best]
@@ -244,20 +260,20 @@ def compare(paper: pd.DataFrame, backtest: pd.DataFrame, entry_slip: float = 0.0
         pairs.append(pair)
         tag = f"{pair['side']} {p['entry_time']:%H:%M}"
         if not pair["same_symbol"]:
-            issues.append(f"{tag}: different contract (paper {p.get('option_symbol')}, backtest {b.get('option_symbol')})")
+            issues.append(f"{tag}: different contract ({name} {p.get('option_symbol')}, {ref_name} {b.get('option_symbol')})")
         if not pair["same_exit_reason"]:
-            issues.append(f"{tag}: exit reason differs (paper {p.get('exit_reason')}, backtest {b.get('exit_reason')})")
+            issues.append(f"{tag}: exit reason differs ({name} {p.get('exit_reason')}, {ref_name} {b.get('exit_reason')})")
         if pair["entry_minutes_apart"] > ENTRY_TIME_TOLERANCE_MINUTES:
-            drifts.append(f"{tag}: entry {p['entry_time']:%H:%M} vs backtest {b['entry_time']:%H:%M}")
+            drifts.append(f"{tag}: entry {p['entry_time']:%H:%M} vs {ref_name} {b['entry_time']:%H:%M}")
         if pair["exit_minutes_apart"] is not None and pair["exit_minutes_apart"] > EXIT_TIME_TOLERANCE_MINUTES:
-            drifts.append(f"{tag}: exit {p['exit_time']:%H:%M} vs backtest {b['exit_time']:%H:%M}")
+            drifts.append(f"{tag}: exit {p['exit_time']:%H:%M} vs {ref_name} {b['exit_time']:%H:%M}")
         for label, key in (("entry", "entry_price_diff"), ("exit", "exit_price_diff")):
             if abs(pair[key]) > PRICE_TOLERANCE_POINTS:
                 drifts.append(f"{tag}: {label} price {pair[key]:+.2f} pts")
                 max_price_drift = max(max_price_drift, abs(pair[key]))
     only_backtest = [_trade_row(b) for j, b in backtest.iterrows() if j not in used_bt]
     for t in only_backtest:
-        issues.append(f"backtest {t['side']} at {t['entry_time'][11:16]} has no matching paper trade")
+        issues.append(f"{ref_name} {t['side']} at {t['entry_time'][11:16]} has no matching {name} trade")
     return {"verdict": "DIFFERENT" if issues else "MATCH", "pairs": pairs,
             "only_paper": only_paper, "only_backtest": only_backtest, "issues": issues,
             "drifts": drifts, "max_price_drift": round(max_price_drift, 2)}

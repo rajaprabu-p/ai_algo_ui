@@ -124,6 +124,75 @@ class LiveFilesTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_older_files_without_charges_get_estimated_charges(self):
+        import shutil
+        import tempfile
+
+        import pandas as pd
+
+        from scripts.option_charges import option_round_trip_charges
+
+        tmp = tempfile.mkdtemp(prefix="perf_est_")
+        try:
+            def write(name, rows):
+                with pd.ExcelWriter(Path(tmp) / name) as xw:
+                    pd.DataFrame([{"metric": "gap_type", "value": "GAP_UP"}]).to_excel(xw, sheet_name="summary", index=False)
+                    pd.DataFrame(rows).to_excel(xw, sheet_name="live_trade_events", index=False)
+            old = {"entry_time": "2026-10-21 10:00:00", "side": "CE", "option_symbol": "X25000CE", "exit_reason": "SL_HIT",
+                   "entry_price": 194.30, "exit_price": 150.05, "qty": 65, "pnl_rs": -2876.25, "pnl_points": -44.25}
+            new = {"entry_time": "2026-11-27 09:40:00", "side": "PE", "option_symbol": "X26000PE",
+                   "exit_reason": "TRAILING_STOP_HIT", "entry_price": 100.0, "exit_price": 125.0, "qty": 65,
+                   "pnl_rs": 1625.0, "pnl_points": 25.0, "charges_rs": 65.6, "net_pnl_rs": 1559.4}
+            write("papertrade_21102026_093200_mtf5min_max2_sl25_v28.xlsx", [old])     # before the charges columns
+            write("papertrade_27112026_092500_mtf5min_max2_sl25_v28.xlsx", [new])
+            res = webapp.compute_performance(webapp.collect_performance_days(tmp, "paper", "v28", webapp.ALL_SETTINGS))
+            est = option_round_trip_charges(194.30, 150.05, 65)["total"]
+            self.assertEqual(res["kpis"]["basis"], "net")
+            self.assertAlmostEqual(res["kpis"]["charges"], round(est + 65.6, 2), places=2)
+            self.assertEqual(res["kpis"]["charges_estimated_trades"], 1)
+            self.assertAlmostEqual(res["daily"][0]["charges"], est, places=2)
+
+            # Dashboard trade details: the old file now has charges too.
+            from unittest import mock
+            with mock.patch.object(webapp, "LOGS_DIR", tmp):
+                payload, err = webapp.parse_trade_details_from_xlsx("papertrade_21102026_093200_mtf5min_max2_sl25_v28.xlsx")
+            self.assertIsNone(err)
+            self.assertEqual(payload["summary"]["total_charges_rs"], est)
+            self.assertTrue(payload["summary"]["charges_estimated"])
+            self.assertAlmostEqual(payload["summary"]["total_net_pnl_rs"], -2876.25 - est, places=2)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_live_charges_recomputed_from_fill_prices(self):
+        # 2 Dec 2026 live file: broker fills replaced pnl_rs (19.50) but charges_rs / net_pnl_rs
+        # stayed from the signal prices (77.31 / -213.81), so the page showed 233 of charges.
+        import shutil
+        import tempfile
+        from unittest import mock
+
+        import pandas as pd
+
+        from scripts.option_charges import option_round_trip_charges
+
+        tmp = tempfile.mkdtemp(prefix="perf_livech_")
+        try:
+            name = "livetrade_02122026_094003_mtf5min_mfe_max2_sl25_v28.xlsx"
+            rows = [{"entry_time": "2026-12-02 09:40:02", "side": "PE", "option_symbol": "X", "exit_reason": "LOW_MFE_EXIT",
+                     "entry_price": 194.30, "exit_price": 194.60, "qty": 65, "pnl_rs": 19.5, "pnl_points": 0.3,
+                     "charges_rs": 77.31, "net_pnl_rs": -213.81}]
+            with pd.ExcelWriter(Path(tmp) / name) as xw:
+                pd.DataFrame([{"metric": "gap_type", "value": "GAP_DOWN"}]).to_excel(xw, sheet_name="summary", index=False)
+                pd.DataFrame(rows).to_excel(xw, sheet_name="live_trade_events", index=False)
+            fill = option_round_trip_charges(194.30, 194.60, 65)["total"]
+            res = webapp.compute_performance(webapp.collect_performance_days(tmp, "live", "v28", webapp.ALL_SETTINGS))
+            self.assertAlmostEqual(res["kpis"]["charges"], fill, places=2)
+            self.assertAlmostEqual(res["kpis"]["net_pnl"], round(19.5 - fill, 2), places=2)
+            with mock.patch.object(webapp, "LOGS_DIR", tmp):
+                payload, _ = webapp.parse_trade_details_from_xlsx(name)
+            self.assertEqual(payload["summary"]["total_charges_rs"], fill)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_live_both_strategies_combined_paper_not(self):
         import shutil
         import tempfile

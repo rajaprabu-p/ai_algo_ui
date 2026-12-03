@@ -25,6 +25,15 @@ def trade(side, entry, exit_, entry_price, exit_price, reason, symbol="NIFTY26O2
 
 
 class CompareTests(unittest.TestCase):
+    def test_paper_vs_live_wording(self):
+        paper = pd.DataFrame([trade("CE", "09:25", "09:40", 150.0, 175.0, "SL_HIT")])
+        live = pd.DataFrame([trade("CE", "09:25", "09:40", 150.0, 175.0, "TRAILING_STOP_HIT")])
+        r = pvb.compare(paper, live, name="paper", ref_name="live")
+        self.assertEqual(r["verdict"], "DIFFERENT")
+        self.assertIn("(paper SL_HIT, live TRAILING_STOP_HIT)", r["issues"][0])
+        self.assertEqual(pvb.compare(pd.DataFrame(), live, name="paper", ref_name="live")["issues"],
+                         ["live traded but no paper trades were found for this day"])
+
     def test_match_after_removing_backtest_slippage(self):
         paper = pd.DataFrame([trade("CE", "09:25", "09:40", 150.0, 175.0, "TRAILING_STOP_HIT")])
         bt = pd.DataFrame([trade("CE", "09:25", "09:40", 151.0, 174.0, "TRAILING_STOP_HIT")])  # +1 / -1 slippage

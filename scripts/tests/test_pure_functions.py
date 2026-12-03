@@ -279,6 +279,18 @@ class BacktestCostsTests(StrategyTestCase):
             self.assertAlmostEqual(c["total"], expected, delta=0.03)
             self.assertAlmostEqual(c["total"], sum(v for k, v in c.items() if k != "total"), places=6)
 
+    def test_web_app_charges_match_engine(self):
+        # scripts/option_charges.py (used by the web app for older files) copies the
+        # engine's rates and formula; this fails if one changes without the other.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from scripts import option_charges as oc
+        names = ["OPTION_BROKERAGE_PER_ORDER_RS", "OPTION_STT_SELL_PCT", "OPTION_EXCHANGE_TXN_PCT",
+                 "OPTION_SEBI_PER_CRORE_RS", "OPTION_STAMP_BUY_PCT", "OPTION_GST_PCT"]
+        for m in self.each_module():
+            self.assertEqual({n: getattr(oc, n) for n in names}, {n: getattr(m, n) for n in names})
+            for entry, exit_, qty in [(100.0, 125.0, 65), (198.70, 212.35, 65), (194.30, 150.05, 130), (0, 0, 65)]:
+                self.assertEqual(oc.option_round_trip_charges(entry, exit_, qty), m.option_round_trip_charges(entry, exit_, qty))
+
     def test_no_charges_without_a_trade(self):
         for m in self.each_module():
             self.assertEqual(m.option_round_trip_charges(0, 0, 65)["total"], 0.0)

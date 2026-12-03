@@ -550,9 +550,12 @@
           'aria-selected': String(key === calMonth)});
         btn.append(`${MONTHS[mo - 1].slice(0, 3)} ${y} (${m.days})`);
         // Gross (before charges); charges and net are in the hover text and the month summary.
-        btn.appendChild(el('span', {class: 'amt ' + (m.gross > 0 ? 'good' : m.gross < 0 ? 'bad' : '')}, fmtRs(m.gross)));
+        // (%) = return on capital, the same figure as the month summary: on net (or before-charges) P&L.
+        const monthReturn = fmtPct(100 * m.pnl / capital());
+        btn.appendChild(el('span', {class: 'amt ' + (m.gross > 0 ? 'good' : m.gross < 0 ? 'bad' : '')}, `${fmtRs(m.gross)} (${monthReturn})`));
         btn.title = `${MONTHS[mo - 1]} ${y}: gross ${fmtRs(m.gross)}` +
-          (m.charges !== null ? ` · charges ${fmtRs(-m.charges)} · net ${fmtRs(m.pnl)}` : ' (before charges)');
+          (m.charges !== null ? ` · charges ${fmtRs(-m.charges)} · net ${fmtRs(m.pnl)}` : ' (before charges)') +
+          ` · return ${monthReturn} on ${fmtPlain(capital())}`;
         btn.addEventListener('click', () => { calMonth = key; renderCalendar(daily); });
         strip.appendChild(btn);
       });
@@ -689,7 +692,11 @@
       const sel = document.getElementById('variant');
       const want = view === 'single' && document.getElementById('source').value === 'live';
       const existing = sel.querySelector('option[value="both"]');
-      if(want && !existing) sel.appendChild(el('option', {value: 'both'}, 'Both (v28 + v30)'));
+      // Switching to Live selects Both by default; v28 / v30 can still be picked after.
+      if(want && !existing){
+        sel.appendChild(el('option', {value: 'both'}, 'Both (v28 + v30)'));
+        sel.value = 'both';
+      }
       if(!want && existing){
         if(sel.value === 'both') sel.value = 'v28';
         existing.remove();
@@ -730,7 +737,41 @@
       return [iso(from), iso(to)];
     }
 
+    // Filters remembered in this browser, so a page refresh keeps the selection.
+    const SETTINGS_SELECTS = ['settings', 'settings-v28', 'settings-v30', 'settings-backtest', 'settings-paper', 'settings-a', 'settings-b'];
+    function saveFilters(){
+      const value = id => document.getElementById(id).value || '';
+      const saved = {source: value('source'), variant: value('variant'), preset, from: value('from'), to: value('to'), settings: {}};
+      SETTINGS_SELECTS.forEach(id => { saved.settings[id] = value(id); });
+      try { localStorage.setItem('perfFilters', JSON.stringify(saved)); } catch(e) {}
+    }
+    function restoreFilters(){
+      let saved = null;
+      try { saved = JSON.parse(localStorage.getItem('perfFilters') || 'null'); } catch(e) {}
+      if(!saved) return;
+      const source = document.getElementById('source');
+      if([...source.options].some(o => o.value === saved.source)) source.value = saved.source;
+      if(['all', '30', '90', ''].includes(saved.preset)) preset = saved.preset;
+      document.querySelectorAll('[data-preset]').forEach(b => b.classList.toggle('active', b.dataset.preset === preset));
+      const [from, to] = preset ? presetDates() : [saved.from || '', saved.to || ''];   // presets move with today
+      document.getElementById('from').value = from;
+      document.getElementById('to').value = to;
+      syncBothOption();   // adds "Both" for live before the saved strategy is applied
+      const variant = document.getElementById('variant');
+      if([...variant.options].some(o => o.value === saved.variant)) variant.value = saved.variant;
+      // The lists are filled by the first load; a placeholder option carries the saved value to it.
+      Object.entries(saved.settings || {}).forEach(([id, v]) => {
+        const sel = document.getElementById(id);
+        if(sel && v && SETTINGS_SELECTS.includes(id)){ sel.replaceChildren(el('option', {value: v}, v)); sel.value = v; }
+      });
+    }
+
     async function load(keepSettings = true){
+      await loadView(keepSettings);
+      saveFilters();
+    }
+
+    async function loadView(keepSettings){
       syncBothOption();
       if(view === 'compare') return loadCompare(keepSettings);
       if(view === 'pvb') return loadPaperVsBacktest(keepSettings);
@@ -784,11 +825,17 @@
       }
       const k = result.kpis;
       const source = document.getElementById('source').value;
-      basis.textContent = source === 'live'
-        ? 'Live trading: P&L from actual broker fills, before brokerage and taxes (your Zerodha contract note has the exact charges).'
-        : k.basis === 'net'
-          ? `Net of backtest slippage and charges (total charges ${fmtPlain(k.charges)}).`
-          : 'Before charges: these files have no charges column (paper trading, or backtests made before charges were added).';
+      // Older files have no charges column; the server estimates those trades' charges
+      // with the strategy's formula and counts them in charges_estimated_trades.
+      const estimatedNote = k.charges_estimated_trades
+        ? ` Charges for ${k.charges_estimated_trades} of ${k.trades} trades are estimated (older files without a charges column).` : '';
+      basis.textContent = k.basis !== 'net'
+        ? 'Before charges: some trades have no charges column and no price/quantity to estimate them from.'
+        : source === 'live'
+          ? `Live trading: P&L from actual broker fills, net of estimated charges (total charges ${fmtPlain(k.charges)}; your Zerodha contract note has the exact figure).` + estimatedNote
+          : source === 'paper'
+            ? `Paper trading, net of estimated charges (total charges ${fmtPlain(k.charges)}).` + estimatedNote
+            : `Net of backtest slippage and charges (total charges ${fmtPlain(k.charges)}).` + estimatedNote;
       const isNet = k.basis === 'net';
       kpis.replaceChildren(
         // Gross − charges = net, left to right. Net only when every trade has charges;
@@ -1253,7 +1300,7 @@
       return box;
     }
 
-    function setView(next){
+    function setView(next, keepSettings = false){
       view = next;
       document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view));
       document.querySelectorAll('.single-only').forEach(n => { n.hidden = view !== 'single'; });
@@ -1265,7 +1312,7 @@
       document.getElementById('content').hidden = view !== 'single';
       document.getElementById('compare').hidden = view === 'single';
       try { localStorage.setItem('perfView', view); } catch(e) {}
-      load(false);
+      load(keepSettings);
     }
     document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
     document.querySelectorAll('.cmp-settings').forEach(s => s.addEventListener('change', () => load()));
@@ -1327,7 +1374,10 @@
     window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => load(), 200); });
     let savedView = 'single';
     try { const v = localStorage.getItem('perfView'); savedView = ['compare', 'pvb', 'cs'].includes(v) ? v : 'single'; } catch(e) {}
-    if(savedView !== 'single') setView(savedView); else load(false);
+    // The view is set first so restoreFilters knows whether "Both" applies (single view, live).
+    view = savedView;
+    restoreFilters();
+    setView(savedView, true);
   </script>
   <footer class="deploy-footer" title="{% for p in deploy.problems %}{{ p }}&#10;{% endfor %}">
     Version <strong>{{ deploy.version }}</strong> ·

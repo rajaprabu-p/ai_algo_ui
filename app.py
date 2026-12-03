@@ -21,6 +21,7 @@ try:
 except Exception:
     pd = None
 from scripts.editable_config import load_editable_config, save_editable_config
+from scripts.option_charges import estimate_trade_charges
 
 app = Flask(__name__)
 
@@ -2102,6 +2103,59 @@ def api_live_autostart():
     return jsonify({"ok": True, "live_autostart": live_autostart_status(datetime.now(IST).date().isoformat())})
 
 
+_LIVE_FILE_DATE = re.compile(r"^livetrade_(\d{2})(\d{2})(\d{4})_\d{6}_.*_(v\d+)\.xlsx$")
+
+
+def live_trade_days(log_dir: str) -> dict:
+    """{'YYYY-MM-DD': {variants}} for every day with a LIVE_ORDER Excel file."""
+    days: dict = {}
+    try:
+        names = os.listdir(log_dir)
+    except OSError:
+        return days
+    for name in names:
+        m = _LIVE_FILE_DATE.match(name)
+        if m:
+            days.setdefault(f"{m[3]}-{m[2]}-{m[1]}", set()).add(m[4])
+    return days
+
+
+def paper_vs_live_report(log_dir: str, wanted: str, today: str) -> dict:
+    """Today card "Paper vs live": the day's live trades against the same day's paper trades.
+
+    Same pairing rules as the paper vs backtest check (scripts/paper_vs_backtest.py), read
+    straight from the Excel files, so there is nothing to run. No slippage is removed: paper
+    fills at the signal price and live at the broker's price, so price gaps show as drifts.
+    Day: `wanted` (YYYY-MM-DD) or, by default, the latest day with a live session. Only
+    variants that traded live that day are compared.
+    """
+    from datetime import date as _date
+    from pathlib import Path as _Path
+
+    from scripts import paper_vs_backtest as pvb
+
+    days = live_trade_days(log_dir)
+    past = sorted(d for d in days if d <= today)
+    day = wanted if re.fullmatch(r"\d{4}-\d{2}-\d{2}", wanted or "") else (past[-1] if past else "")
+    out = {"trade_date": day, "latest_live_date": past[-1] if past else "", "variants": {}}
+    if not day:
+        return out
+    for variant in sorted(days.get(day, ())):
+        paper, paper_files = pvb.load_paper_trades(_Path(log_dir), _date.fromisoformat(day), variant)
+        live, live_files = pvb.load_live_trades(_Path(log_dir), _date.fromisoformat(day), variant)
+        r = pvb.compare(paper, live, 0.0, 0.0, name="paper", ref_name="live")
+        mismatched = pvb.settings_mismatches(paper_files, live_files[0]) if live_files else []
+        if mismatched:
+            r["issues"].insert(0, f"SETTINGS DIFFER: paper ran with "
+                                  f"{', '.join(sorted({pvb.settings_tag_from_name(f) for f in mismatched}))}, live with "
+                                  f"{pvb.settings_tag_from_name(live_files[0])}")
+            r["verdict"] = "DIFFERENT"
+        out["variants"][variant] = {"verdict": r["verdict"], "issues": r["issues"][:6], "drifts": r["drifts"][:6],
+                                    "max_price_drift": r["max_price_drift"],
+                                    "paper_trades": len(paper), "live_trades": len(live)}
+    return out
+
+
 PARITY_SCRIPT = os.path.join(WORKDIR, "scripts", "paper_vs_backtest.py")
 PARITY_RUN_LOG = os.path.join(PARITY_DIR, "parity_run.log")
 PARITY_RUN_META = os.path.join(PARITY_DIR, "parity_run.json")
@@ -2368,11 +2422,16 @@ def api_today():
     except Exception:
         parity_run = {"running": False}
     try:
+        paper_live = paper_vs_live_report(LOGS_DIR, request.args.get("paper_live_date", ""), today)
+    except Exception as exc:
+        paper_live = {"trade_date": "", "variants": {}, "error": str(exc)}
+    try:
         live_autostart = live_autostart_status(today)
     except Exception:
         live_autostart = {"enabled": False, "strategy": "", "status": "OFF", "detail": ""}
     return jsonify({"ok": True, "date": today, "token": kite_token_status(), "autostart": autostart,
-                    "live_autostart": live_autostart, "strategies": strategies, "download": download, "parity": parity, "parity_run": parity_run})
+                    "live_autostart": live_autostart, "strategies": strategies, "download": download, "parity": parity, "parity_run": parity_run,
+                    "paper_live": paper_live})
 
 
 # ---------------------------------------------------------------------------
@@ -2424,7 +2483,18 @@ def _read_result_file(path: str, source: str) -> dict:
         for _, r in frame.iterrows():
             if pd.isna(r.get("pnl_rs")):
                 continue
-            net = r.get("net_pnl_rs")
+            # Live files written before 2 Dec kept charges/net from the signal prices after
+            # broker fills replaced the prices and pnl_rs (27 Nov, 2 Dec), so live charges
+            # are always recomputed from the row's fill prices.
+            net = None if source == "live" else r.get("net_pnl_rs")
+            estimated = False
+            if net is None or pd.isna(net):
+                # Files written before the charges columns existed: same estimate the
+                # strategy now writes (from the trade's prices and quantity).
+                charges = estimate_trade_charges(r.get("entry_price"), r.get("exit_price"), r.get("qty"))
+                net = None if charges is None else round(float(r.get("pnl_rs")) - charges, 2)
+                # Live charges are all estimates (the page says so); count only paper/backtest.
+                estimated = charges is not None and source != "live"
             high = r.get("high_during_trade")
             out["trades"].append({
                 "high": None if high is None or pd.isna(high) else float(high),
@@ -2434,6 +2504,7 @@ def _read_result_file(path: str, source: str) -> dict:
                 "symbol": str(r.get("option_symbol", "")), "exit_reason": str(r.get("exit_reason", "")),
                 "pnl_rs": float(r.get("pnl_rs")), "pnl_points": float(r.get("pnl_points", 0) or 0),
                 "net_pnl_rs": None if net is None or pd.isna(net) else float(net),
+                "charges_estimated": estimated,
             })
         summary = pd.read_excel(path, sheet_name="summary")
         metrics = dict(zip(summary["metric"].astype(str), summary["value"]))
@@ -2583,6 +2654,8 @@ def compute_performance(days: list, basis: str = "") -> dict:
         "drawdown_recovery": drawdown_recovery(daily),
         "rolling_days": ROLLING_DAYS,
         "charges": round(sum(t["pnl_rs"] - t["net_pnl_rs"] for t in all_trades), 2) if basis == "net" else None,
+        # Trades whose file had no charges column: their charges were estimated here.
+        "charges_estimated_trades": sum(1 for t in all_trades if t.get("charges_estimated")) if basis == "net" else 0,
     }
 
     def group(rows, field, value_key):
@@ -3125,15 +3198,29 @@ def parse_trade_details_from_xlsx(safe_name: str, row_limit: int = 200) -> tuple
         pnl_points = pd.to_numeric(trade_df[pnl_points_col], errors='coerce').fillna(0.0)
         total_pnl_points = float(pnl_points.sum())
 
-    # Gross (pnl_rs) vs net (after charges): files written before charges existed have
-    # no charges_rs column, so their charges/net stay None instead of a wrong 0.
+    # Gross (pnl_rs) vs net (after charges). Files written before the charges_rs column
+    # existed get the same estimate the strategy now writes (prices x quantity); when a
+    # trade has neither, the file's charges/net stay None instead of a wrong 0.
     total_charges_rs = None
     total_net_pnl_rs = None
-    charges_col = cols_map.get('charges_rs')
-    if pnl_rs_col is not None and charges_col is not None:
-        charges = pd.to_numeric(trade_df[charges_col], errors='coerce').fillna(0.0)
-        total_charges_rs = round(float(charges.sum()), 2)
-        total_net_pnl_rs = round(total_pnl_rs - total_charges_rs, 2)
+    charges_estimated = False
+    if pnl_rs_col is not None:
+        # Live files: stored charges may be from signal prices (see _read_result_file),
+        # so recompute them from the row's broker-fill prices.
+        charges_col = None if safe_name.lower().startswith('livetrade_') else cols_map.get('charges_rs')
+        trades = trade_df[pd.to_numeric(trade_df[pnl_rs_col], errors='coerce').notna()]
+        per_trade = []
+        for _, row in trades.iterrows():
+            value = pd.to_numeric(row.get(charges_col), errors='coerce') if charges_col is not None else None
+            if value is None or pd.isna(value):
+                value = estimate_trade_charges(row.get(cols_map.get('entry_price')),
+                                               row.get(cols_map.get('exit_price')),
+                                               row.get(cols_map.get('qty')))
+                charges_estimated = charges_estimated or value is not None
+            per_trade.append(value)
+        if all(v is not None for v in per_trade):
+            total_charges_rs = round(float(sum(per_trade)), 2)
+            total_net_pnl_rs = round(total_pnl_rs - total_charges_rs, 2)
 
     preferred_cols = [
         'entry_time', 'entry_reason', 'exit_time', 'side', 'option_symbol',
@@ -3162,6 +3249,7 @@ def parse_trade_details_from_xlsx(safe_name: str, row_limit: int = 200) -> tuple
             "total_pnl_points": total_pnl_points,
             "total_charges_rs": total_charges_rs,
             "total_net_pnl_rs": total_net_pnl_rs,
+            "charges_estimated": charges_estimated,
             "win_trades": win_trades,
             "loss_or_flat_trades": loss_or_flat,
         },
@@ -3224,6 +3312,7 @@ def api_log_files_trade_details_consolidated():
     loss_or_flat = 0
     total_charges_rs = 0.0
     files_without_charges = 0
+    files_charges_estimated = 0
     all_rows = []
     file_reports = []
     market_context_list = []
@@ -3249,6 +3338,7 @@ def api_log_files_trade_details_consolidated():
                 files_without_charges += 1
             else:
                 total_charges_rs += to_float(summary.get('total_charges_rs'), 0.0)
+                files_charges_estimated += 1 if summary.get('charges_estimated') else 0
             win_trades += int(summary.get('win_trades') or 0)
             loss_or_flat += int(summary.get('loss_or_flat_trades') or 0)
             all_rows.extend(payload.get('rows') or [])
@@ -3289,6 +3379,7 @@ def api_log_files_trade_details_consolidated():
             "total_charges_rs": round(total_charges_rs, 2),
             "total_net_pnl_rs": round(total_pnl_rs - total_charges_rs, 2),
             "files_without_charges": files_without_charges,
+            "files_charges_estimated": files_charges_estimated,
             "win_trades": win_trades,
             "loss_or_flat_trades": loss_or_flat,
         },
