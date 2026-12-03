@@ -75,9 +75,13 @@ def save_editable_config(updates: dict[str, Any]) -> dict[str, Any]:
                     number = float(value)
                 except (TypeError, ValueError):
                     raise ValueError(f"{key} must be a whole number") from None
-                if number != int(number):
+                try:
+                    whole = int(number)   # OverflowError for inf, ValueError for nan
+                except (OverflowError, ValueError):
+                    raise ValueError(f"{key} must be a whole number") from None
+                if number != whole:
                     raise ValueError(f"{key} must be a whole number")
-                value = int(number)
+                value = whole
             else:
                 value = str(value).strip()
             if value == "" or value is None:

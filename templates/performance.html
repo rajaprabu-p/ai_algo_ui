@@ -965,7 +965,7 @@
         tile('Max drawdown', fmtRs(k.max_drawdown), k.max_drawdown < 0 ? 'bad' : '', `worst day ${fmtRs(k.worst_day)}`),
         tile('Avg per trade', fmtRs(k.avg_per_trade), k.avg_per_trade >= 0 ? 'good' : 'bad', `best day ${fmtRs(k.best_day)}`),
         tile('Trading days', String(k.trading_days), '', `${k.losing_days} losing day(s)`),
-        tile('Return on capital', fmtPct(totalReturn), k.net_pnl >= 0 ? 'good' : 'bad',
+        tile('Return on capital', fmtPct(totalReturn), totalReturn >= 0 ? 'good' : 'bad',
              `on ${capitalText(result.daily)} · max drawdown ${fmtPct(100 * k.max_drawdown / (capital() * ddLots))}` +
              (k.trading_days ? ` · ${fmtPct(totalReturn / k.trading_days * 21)} per 21 trading days` : '')),
         tile('Longest losing run', `${k.longest_losing_days} day(s)`, '',

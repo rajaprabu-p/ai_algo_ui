@@ -560,6 +560,12 @@ def trailing_start_points(entry_time=None) -> float:
     trailing starts, i.e. the first rung of the ladder active at entry. Display only.
     (Before 3 Dec 2026 paper/backtest records showed the next rung above the trade's
     high or exit -- 60/40 -- while live showed 30, so the column could not be compared.)"""
+    if isinstance(entry_time, str):
+        # A "YYYY-MM-DD HH:MM" text would compare against "10:30" as text (always "later").
+        try:
+            entry_time = pd.Timestamp(entry_time)
+        except (TypeError, ValueError):
+            entry_time = None
     stages = get_active_trailing_stages(entry_time)
     return float(stages[0][0]) if stages else 50.0
 

@@ -49,7 +49,7 @@ class LotsConfigTests(unittest.TestCase):
         self.assertEqual(ec.load_editable_config()["LIVE_LOTS"], 2)
 
     def test_save_rejects_bad_lots(self):
-        for bad in (0, 11, -1, "2.5", "two", ""):
+        for bad in (0, 11, -1, "2.5", "two", "", "inf", "1e400", "nan"):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):
                     ec.save_editable_config({"LIVE_LOTS": bad})
