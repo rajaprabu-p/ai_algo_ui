@@ -384,6 +384,11 @@
     </div>
 
     <div class="card">
+      <h2>Daily results (table view)</h2>
+      <div id="daily-table" class="table-wrap"></div>
+    </div>
+
+    <div class="card">
       <h2>Equity curve (cumulative P&amp;L)</h2>
       <div id="equity" class="chart" role="img" aria-label="Equity curve"></div>
     </div>
@@ -417,16 +422,6 @@
     <div class="card">
       <h2 id="gave-back-title">Trades that gave back a profit</h2>
       <div id="gave-back" class="table-wrap"></div>
-    </div>
-
-    <div class="card">
-      <h2>Daily results (table view)
-        <span style="float:right; display:flex; gap:6px">
-          <button type="button" id="csv-days">Download days (CSV)</button>
-          <button type="button" id="csv-trades">Download trades (CSV)</button>
-        </span>
-      </h2>
-      <div id="daily-table" class="table-wrap"></div>
     </div>
   </div>
 
@@ -1393,31 +1388,6 @@
       load(false);   // the settings lists belong to other sources now
     });
 
-    // CSV download of the current selection (single view): one row per day, or one row per trade.
-    function downloadCsv(name, header, rows){
-      const cell = v => { const s = v === null || v === undefined ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-      const text = [header].concat(rows).map(r => r.map(cell).join(',')).join('\r\n') + '\r\n';
-      const a = el('a', {href: URL.createObjectURL(new Blob([text], {type: 'text/csv'})), download: name});
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    }
-    function csvName(kind){
-      const part = id => String(document.getElementById(id).value || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
-      return ['performance', kind, part('source'), part('variant'), part('settings')].filter(Boolean).join('_') + '.csv';
-    }
-    document.getElementById('csv-days').addEventListener('click', () => {
-      if(!lastResult || !lastResult.daily.length) return;
-      downloadCsv(csvName('days'), ['date', 'weekday', 'trades', 'pnl', 'equity', 'drawdown', 'gap_type', 'cpr_type'],
-        lastResult.daily.map(d => [d.date, d.weekday, d.trades, d.pnl, d.equity, d.drawdown, d.gap_type, d.cpr_type]));
-    });
-    document.getElementById('csv-trades').addEventListener('click', () => {
-      if(!lastResult || !lastResult.daily.length) return;
-      const rows = [];
-      lastResult.daily.forEach(d => d.trade_list.forEach(t => rows.push(
-        [d.date, t.entry_time, t.exit_time, t.side, t.symbol, t.entry_price, t.exit_price, t.pnl_points, t.pnl, t.exit_reason])));
-      downloadCsv(csvName('trades'), ['date', 'entry_time', 'exit_time', 'side', 'symbol', 'entry_price', 'exit_price',
-                                      'pnl_points', 'pnl', 'exit_reason'], rows);
-    });
     try { const c = Number(localStorage.getItem('perfCapital')); if(c > 0) document.getElementById('capital').value = c; } catch(e) {}
     document.getElementById('capital').addEventListener('change', () => {
       try { localStorage.setItem('perfCapital', String(capital())); } catch(e) {}
