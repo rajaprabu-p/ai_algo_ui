@@ -188,6 +188,7 @@
         color: #0b3f6e; font-weight: 600; text-decoration: none; white-space: nowrap;
       }
       .nav-link:hover { background: rgba(15, 118, 110, 0.10); color: #0f766e; }
+      .nav-link.active { background: rgba(15, 118, 110, 0.14); color: #0f766e; }   /* current page, as on the Performance page */
       .hdr-menu { position: relative; }
       .hdr-menu > summary { list-style: none; cursor: pointer; user-select: none; }
       .hdr-menu > summary::-webkit-details-marker { display: none; }
@@ -448,7 +449,11 @@
       <div class="header-left">
         <h1 class="page-title"><span class="page-title-icon" aria-hidden="true"></span><span>RP Algo</span></h1>
         <nav class="header-nav" aria-label="Pages">
-          <a href="/performance" class="nav-link" target="_blank" rel="noopener" title="Opens in a new tab">
+          <a href="/" class="nav-link active" aria-current="page">
+            <svg class="hdr-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7M6 9.5V20h12V9.5"/></svg>
+            Dashboard
+          </a>
+          <a href="/performance" class="nav-link">
             <svg class="hdr-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16M7 16v-5M12 16V7M17 16v-8"/></svg>
             Performance
           </a>
