@@ -2574,7 +2574,9 @@ def scale_days(days: list, scale: str) -> list:
             if "pnl_rs_lot" not in t:
                 trades.append(t)
                 continue
-            trades.append({**t, "pnl_rs": t["pnl_rs_lot"], "net_pnl_rs": t["net_pnl_rs_lot"], "lots": 1})
+            # lots = 1 for the return maths; lots_traded keeps what was traded for display.
+            trades.append({**t, "pnl_rs": t["pnl_rs_lot"], "net_pnl_rs": t["net_pnl_rs_lot"], "lots": 1,
+                           "lots_traded": t.get("lots_traded", t.get("lots") or 1)})
         out.append({**d, "trades": trades})
     return out
 
@@ -2681,7 +2683,7 @@ def compute_performance(days: list, basis: str = "") -> dict:
             "side": t.get("side", ""), "symbol": t.get("symbol", ""),
             "entry_price": t.get("entry_price"), "exit_price": t.get("exit_price"),
             "pnl_points": t.get("pnl_points"), "pnl": round(t[key], 2), "exit_reason": t.get("exit_reason", ""),
-            "lots": int(t.get("lots") or 1),
+            "lots": int(t.get("lots_traded") or t.get("lots") or 1),   # as traded, also in per-lot view
         } for t in sorted(d["trades"], key=lambda t: str(t.get("entry_time", "")))]
         rolling = round(pnl + sum(x["pnl"] for x in daily[-(ROLLING_DAYS - 1):]), 2)   # this day + the 9 before
         daily.append({"date": d["date"], "weekday": weekday, "pnl": pnl, "equity": equity, "drawdown": drawdown,
@@ -2691,6 +2693,8 @@ def compute_performance(days: list, basis: str = "") -> dict:
                       "trades": len(d["trades"]), "gap_type": d.get("gap_type") or "", "cpr_type": d.get("cpr_type") or "",
                       # Most lots traded that day (return % uses capital per lot x lots).
                       "lots": max((int(t.get("lots") or 1) for t in d["trades"]), default=1),
+                      # Most lots actually traded that day (the same as lots unless the view is per lot).
+                      "lots_traded": max((int(t.get("lots_traded") or t.get("lots") or 1) for t in d["trades"]), default=1),
                       "trade_list": trade_list})
 
     pnls = [t[key] for t in all_trades]

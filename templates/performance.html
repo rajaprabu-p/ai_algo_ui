@@ -502,7 +502,7 @@
       f.tip.style.top = Math.max(0, yPx - 40) + 'px';
     }
 
-    function lineChart(container, daily, key, colorVar, area){
+    function lineChart(container, daily, key, colorVar, area, markLots = false){
       const values = daily.map(d => d[key]);
       const f = chartFrame(container, values);
       const n = daily.length;
@@ -517,6 +517,19 @@
       f.svg.appendChild(el('svg:path', {d: 'M' + pts.map(p => p.join(',')).join(' L'), fill: 'none', stroke: color,
         'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'vector-effect': 'non-scaling-stroke'}));
       xLabels(f, n, xAt, daily.map(d => d.date));
+      // Days the traded lot count changed: dashed line + "N lots" label (equity curve).
+      if(markLots){
+        daily.forEach((d, i) => {
+          if(i === 0 || tradedLots(d) === tradedLots(daily[i - 1])) return;
+          f.svg.appendChild(el('svg:line', {x1: pts[i][0], x2: pts[i][0], y1: f.m.top, y2: f.h - f.m.bottom,
+            stroke: css('--text-secondary'), 'stroke-width': 1, 'stroke-dasharray': '4 3', 'vector-effect': 'non-scaling-stroke'}));
+          const lots = tradedLots(d);
+          const right = pts[i][0] > f.w / 2;   // keep the label inside the chart
+          f.svg.appendChild(el('svg:text', {x: pts[i][0] + (right ? -4 : 4), y: f.m.top + 10, 'text-anchor': right ? 'end' : 'start',
+                                            fill: css('--text-secondary'), 'font-size': 11},
+            `${lots} lot${lots === 1 ? '' : 's'} from ${d.date}`));
+        });
+      }
       const cross = el('svg:line', {y1: f.m.top, y2: f.h - f.m.bottom, stroke: css('--axis'), 'stroke-width': 1, visibility: 'hidden'});
       const dot = el('svg:circle', {r: 4, fill: color, stroke: css('--surface'), 'stroke-width': 2, visibility: 'hidden'});
       f.svg.append(cross, dot);
@@ -527,7 +540,8 @@
         cross.setAttribute('x1', pts[i][0]); cross.setAttribute('x2', pts[i][0]); cross.setAttribute('visibility', 'visible');
         dot.setAttribute('cx', pts[i][0]); dot.setAttribute('cy', pts[i][1]); dot.setAttribute('visibility', 'visible');
         showTip(f, pts[i][0] * container.clientWidth / f.w, pts[i][1], [
-          ['v', fmtRs(d[key]), color], ['k', `${d.date} (${d.weekday}) · day ${fmtRs(d.pnl)}`]]);
+          ['v', fmtRs(d[key]), color], ['k', `${d.date} (${d.weekday}) · day ${fmtRs(d.pnl)}` +
+            (markLots ? ` · ${tradedLots(d)} lot${tradedLots(d) === 1 ? '' : 's'}` : '')]]);
       };
       hit.addEventListener('pointermove', e => {
         const r = f.svg.getBoundingClientRect();
@@ -723,6 +737,7 @@
         {label: 'Exit', value: r => r.exit_time || '—'},
         {label: 'Side', value: r => r.side},
         {label: 'Symbol', value: r => r.symbol},
+        {label: 'Lots', num: true, value: r => String(Math.max(1, Number(r.lots) || 1))},
         {label: 'Entry ₹', num: true, value: r => px(r.entry_price)},
         {label: 'Exit ₹', num: true, value: r => px(r.exit_price)},
         {label: 'Pts', num: true, value: r => px(r.pnl_points), sign: r => Number(r.pnl_points) || 0},
@@ -890,6 +905,7 @@
     // Return % on capital per lot × the lots traded each day: the sum of each day's P&L over
     // that day's capital, so days traded with more lots are measured against more capital.
     const dayLots = d => Math.max(1, Number(d.lots) || 1);
+    const tradedLots = d => Math.max(1, Number(d.lots_traded || d.lots) || 1);   // as traded (also in per-lot view)
     const returnPct = days => 100 * days.reduce((a, d) => a + d.pnl / (capital() * dayLots(d)), 0);
     // "₹25,000" with one lot, "₹25,000 per lot (1–2 lots)" when the lots differ.
     function capitalText(days){
@@ -959,7 +975,7 @@
                : `not recovered yet (low on ${k.drawdown_recovery.trough_date})`))
       );
       renderCalendar(result.daily);
-      lineChart(document.getElementById('equity'), result.daily, 'equity', '--gain', false);
+      lineChart(document.getElementById('equity'), result.daily, 'equity', '--gain', false, true);
       lineChart(document.getElementById('drawdown'), result.daily, 'drawdown', '--loss', true);
       barChart(document.getElementById('daily'), result.daily);
       document.getElementById('rolling-title').textContent =
@@ -1016,6 +1032,7 @@
       document.getElementById('daily-table').replaceChildren(table([
         {label: 'Date', value: r => r.date}, {label: 'Day', value: r => r.weekday},
         {label: 'Trades', num: true, value: r => String(r.trades)},
+        {label: 'Lots', num: true, value: r => String(tradedLots(r))},
         {label: 'Gross', num: true, value: r => fmtRs(r.gross), sign: r => r.gross},
         {label: 'Charges', num: true, value: r => r.charges === null || r.charges === undefined ? '—' : fmtRs(-r.charges)},
         {label: basis === 'net' ? 'Net P&L' : 'P&L (before charges)', num: true, value: r => fmtRs(r.pnl), sign: r => r.pnl},

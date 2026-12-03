@@ -123,6 +123,10 @@ class LotScaleTests(unittest.TestCase):
         self.assertEqual((actual["kpis"]["net_pnl"], actual["kpis"]["lots_min"], actual["kpis"]["lots_max"]), (2350.0, 1, 2))
         per_lot = webapp.compute_performance(webapp.scale_days(days, "lot"))
         self.assertEqual([d["lots"] for d in per_lot["daily"]], [1, 1])
+        # The lots actually traded stay visible in the per-lot view (daily table, day trades, equity markers).
+        self.assertEqual([d["lots_traded"] for d in per_lot["daily"]], [2, 1])
+        self.assertEqual([d["trade_list"][0]["lots"] for d in per_lot["daily"]], [2, 1])
+        self.assertEqual([d["lots_traded"] for d in actual["daily"]], [2, 1])
         self.assertEqual((per_lot["kpis"]["gross_pnl"], per_lot["kpis"]["net_pnl"]), (1500.0, 1375.0))
         self.assertEqual(days[0]["trades"][0]["pnl_rs"], 2000)   # input left unchanged
 
