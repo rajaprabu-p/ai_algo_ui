@@ -384,7 +384,7 @@
     </div>
 
     <div class="card">
-      <h2>Daily results (table view)</h2>
+      <h2 id="daily-title">Daily results</h2>
       <div id="daily-table" class="table-wrap"></div>
     </div>
 
@@ -620,13 +620,22 @@
         btn.title = `${MONTHS[mo - 1]} ${y}: gross ${fmtRs(m.gross)}` +
           (m.charges !== null ? ` · charges ${fmtRs(-m.charges)} · net ${fmtRs(m.pnl)}` : ' (before charges)') +
           ` · return ${monthReturn} on ${fmtPlain(capital())}`;
-        btn.addEventListener('click', () => { calMonth = key; renderCalendar(daily); });
+        // A month click also filters the daily results table; clicking the filtered month again shows all days.
+        btn.addEventListener('click', () => {
+          dailyMonth = dailyMonth === key ? null : key;
+          calMonth = key; renderCalendar(daily); renderDailyTable();
+        });
         strip.appendChild(btn);
       });
       const nav = (label, text, to) => {
         const b = el('button', {type: 'button', class: 'cal-nav', 'aria-label': label}, text);
         if(to < 0 || to >= months.length) b.disabled = true;
-        else b.addEventListener('click', () => { calMonth = months[to]; renderCalendar(daily); });
+        // Prev/next move the table filter along only when the table is already filtered to a month.
+        else b.addEventListener('click', () => {
+          calMonth = months[to];
+          if(dailyMonth) dailyMonth = calMonth;
+          renderCalendar(daily); renderDailyTable();
+        });
         return b;
       };
       const bar = el('div', {class: 'cal-bar'});
@@ -884,6 +893,8 @@
         kpis.replaceChildren();
         basis.textContent = '';
         document.getElementById('cal-title').textContent = 'Monthly calendar';
+        document.getElementById('daily-title').textContent = 'Daily results';
+        dailyTableData = null;
         ids.forEach(id => document.getElementById(id).replaceChildren(el('div', {class: 'empty'}, 'No results for this selection.')));
         return;
       }
@@ -958,16 +969,37 @@
           ], gb.trades.concat([{date: `Total (${gb.trades.length})`, entry_time: '', exit_time: '', side: '',
                                 peak_points: NaN, pnl_points: NaN, pnl: gb.total, exit_reason: ''}]))
         : el('div', {class: 'empty'}, 'None in this selection.'));
+      dailyTableData = {daily: result.daily, basis: k.basis};
+      renderDailyTable();
+    }
+
+    // ---- Daily results table: all days, or one month picked in the calendar strip ----
+    let dailyMonth = null;       // 'YYYY-MM' filter; null = all days
+    let dailyTableData = null;   // {daily, basis} from the last single-view render
+    function renderDailyTable(){
+      if(!dailyTableData) return;
+      const {daily, basis} = dailyTableData;
+      if(dailyMonth && !daily.some(d => d.date.startsWith(dailyMonth + '-'))) dailyMonth = null;
+      const rows = dailyMonth ? daily.filter(d => d.date.startsWith(dailyMonth + '-')) : daily;
+      const title = document.getElementById('daily-title');
+      if(dailyMonth){
+        const [y, m] = dailyMonth.split('-').map(Number);
+        const all = el('button', {type: 'button', style: 'float:right'}, 'Show all days');
+        all.addEventListener('click', () => { dailyMonth = null; renderDailyTable(); });
+        title.replaceChildren(`Daily results — ${MONTHS[m - 1]} ${y} (${rows.length} day(s))`, all);
+      } else {
+        title.replaceChildren(`Daily results — all days (${rows.length})`);
+      }
       document.getElementById('daily-table').replaceChildren(table([
         {label: 'Date', value: r => r.date}, {label: 'Day', value: r => r.weekday},
         {label: 'Trades', num: true, value: r => String(r.trades)},
         {label: 'Gross', num: true, value: r => fmtRs(r.gross), sign: r => r.gross},
         {label: 'Charges', num: true, value: r => r.charges === null || r.charges === undefined ? '—' : fmtRs(-r.charges)},
-        {label: k.basis === 'net' ? 'Net P&L' : 'P&L (before charges)', num: true, value: r => fmtRs(r.pnl), sign: r => r.pnl},
+        {label: basis === 'net' ? 'Net P&L' : 'P&L (before charges)', num: true, value: r => fmtRs(r.pnl), sign: r => r.pnl},
         {label: 'Equity', num: true, value: r => fmtRs(r.equity)},
         {label: 'Drawdown', num: true, value: r => fmtRs(r.drawdown), sign: r => r.drawdown},
         {label: 'Gap', value: r => r.gap_type}, {label: 'CPR', value: r => r.cpr_type},
-      ], [...result.daily].reverse()));
+      ], [...rows].reverse()));
     }
 
     // ---- Compare view: v28 vs v30 on the same source and date range ----
