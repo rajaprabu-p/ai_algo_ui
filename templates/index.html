@@ -621,6 +621,12 @@
             <label style="margin-left:1rem">Max total entries: <input id="config-MAX_TRADES" type="number" min="1" step="1" required /></label>
             <button id="save-editable-config" style="margin-left:1rem">Save Configuration</button>
           </div>
+          <div style="margin-top:0.7rem" title="Quantity = 65 x lots. Read when a session starts: a change applies from the next start, never to a running session or an open position. Daily profit target, loss limit and profit lock scale with the lots.">
+            Lots (1-10, from the next session start):
+            <label style="margin-left:0.5rem">Live <input id="config-LIVE_LOTS" type="number" min="1" max="10" step="1" required style="width:4em" /></label>
+            <label style="margin-left:1rem">Paper <input id="config-PAPER_LOTS" type="number" min="1" max="10" step="1" required style="width:4em" /></label>
+            <label style="margin-left:1rem">Backtest <input id="config-BACKTEST_LOTS" type="number" min="1" max="10" step="1" required style="width:4em" /></label>
+          </div>
           <span id="editable-config-status" style="margin-left:0.5rem"></span>
         </div>
       </div>
@@ -890,7 +896,9 @@
         }
       }
 
-      const EDITABLE_CONFIG_KEYS = ['MTF_MODE', 'MTF_INTERVAL', 'FIXED_SL_POINTS', 'MAX_TRADES', 'ENABLE_MFE_EXIT'];
+      const EDITABLE_CONFIG_KEYS = ['MTF_MODE', 'MTF_INTERVAL', 'FIXED_SL_POINTS', 'MAX_TRADES', 'ENABLE_MFE_EXIT',
+                                    'LIVE_LOTS', 'PAPER_LOTS', 'BACKTEST_LOTS'];
+      const LOTS_CONFIG_KEYS = ['LIVE_LOTS', 'PAPER_LOTS', 'BACKTEST_LOTS'];
 
       async function loadEditableConfig(){
         const r = await fetch('/api/editable-config');
@@ -903,11 +911,21 @@
             else el.value = String(j.config?.[key] || '');
           }
         }
+        savedLots = Object.fromEntries(LOTS_CONFIG_KEYS.map(k => [k, j.config?.[k]]));
       }
 
+      let savedLots = null;   // lots as last loaded/saved, to confirm a change and word the status
       async function saveEditableConfig(){
         const statusEl = document.getElementById('editable-config-status');
         const config = {};
+        // Live lots change the real order quantity: confirm before saving a change.
+        const liveLots = Number(document.getElementById('config-LIVE_LOTS').value);
+        if(savedLots && liveLots !== Number(savedLots.LIVE_LOTS)
+           && !confirm(`Change LIVE lots from ${savedLots.LIVE_LOTS} to ${liveLots}? Live orders will use quantity ${65 * liveLots} from the next live session start.`)){
+          statusEl.className = '';
+          statusEl.textContent = 'Not saved.';
+          return;
+        }
         for(const key of EDITABLE_CONFIG_KEYS){
           const el = document.getElementById('config-' + key);
           config[key] = key === 'ENABLE_MFE_EXIT' ? el.checked : el.value;
@@ -921,7 +939,10 @@
         });
         const j = await r.json().catch(() => ({ok:false,msg:'Invalid server response'}));
         statusEl.className = j.ok ? 'status-ok' : 'status-fail';
-        statusEl.textContent = j.ok ? 'Saved. Active sessions will use the new times.' : (j.msg || 'Save failed');
+        const lotsChanged = j.ok && savedLots && LOTS_CONFIG_KEYS.some(k => Number(j.config?.[k]) !== Number(savedLots[k]));
+        if(j.ok) savedLots = Object.fromEntries(LOTS_CONFIG_KEYS.map(k => [k, j.config?.[k]]));
+        statusEl.textContent = !j.ok ? (j.msg || 'Save failed')
+          : 'Saved. Active sessions will use the new times.' + (lotsChanged ? ' Lots apply from the next session start.' : '');
       }
 
       function getLiveOrderName() {

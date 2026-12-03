@@ -15,7 +15,7 @@ import inspect
 import signal
 import threading
 from typing import List, Dict, Optional
-from editable_config import load_editable_config
+from editable_config import load_editable_config, lots_for_mode
 from strategy import deploy_check, runtime, variants
 import sys
 import os
@@ -192,8 +192,11 @@ MAX_CONCURRENT_TRADES = 1
 MAX_CONCURRENT_TRADES_CE = 1
 MAX_CONCURRENT_TRADES_PE = 1
    # Max parallel open positions allowed at the same time
-LOT_SIZE = 65   # NIFTY lot size (fixed by exchange)
-LOTS     = 1    # Number of lots to trade — increase this to trade more lots
+LOT_SIZE = 65   # NIFTY lot size (fixed by exchange; change here if NSE revises it)
+# Lots per run mode: LIVE_LOTS / PAPER_LOTS / BACKTEST_LOTS in the dashboard's editable
+# configuration (scripts/editable_config.json, 1-10, default 1). Read once when the
+# session starts, so a change applies from the next session start.
+LOTS     = lots_for_mode(EDITABLE_CONFIG, RUN_MODE)
 QTY      = LOT_SIZE * LOTS
 DAILY_PROFIT_TARGET_RS = 5000 * LOTS
 DAILY_LOSS_LIMIT_RS = -3250 * LOTS
@@ -8546,6 +8549,7 @@ def export_outputs(trades: pd.DataFrame, day: pd.DataFrame, ce_symbol: str, pe_s
 def print_summary(trades: pd.DataFrame, run_mode: str, ce_symbol: str, pe_symbol: str) -> None:
     print("========== RESULT ==========")
     print(f"Run mode: {run_mode}")
+    print(f"Lots / quantity      : {LOTS} x {LOT_SIZE} = {QTY}")
     if run_mode in {"PAPERTRADE_LIVE", "LIVE_ORDER"}:
         print(f"Fresh count on restart: {PAPERTRADE_FRESH_COUNT_ON_RESTART}")
         if run_mode == "LIVE_ORDER":
@@ -8675,6 +8679,7 @@ def emit_startup_banner() -> None:
         f"script={script_name} "
         f"version={LOG_IDENTIFIER or 'default'} "
         f"mode={RUN_MODE} "
+        f"lots={LOTS} qty={QTY} "
         f"trade_date={banner_trade_date} "
         f"host={host} "
         f"pid={os.getpid()} "

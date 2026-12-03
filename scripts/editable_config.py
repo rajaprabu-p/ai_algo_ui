@@ -17,7 +17,25 @@ DEFAULTS: dict[str, Any] = {
     "FIXED_SL_POINTS": 25,
     "MAX_TRADES": 1,
     "ENABLE_MFE_EXIT": True,
+    # Lots per run mode (quantity = lot size x lots). Read once when a session starts.
+    "LIVE_LOTS": 1,
+    "PAPER_LOTS": 1,
+    "BACKTEST_LOTS": 1,
 }
+INT_KEYS = {"FIXED_SL_POINTS", "MAX_TRADES", "MTF_STRICTNESS", "LIVE_LOTS", "PAPER_LOTS", "BACKTEST_LOTS"}
+LOTS_KEYS = ("LIVE_LOTS", "PAPER_LOTS", "BACKTEST_LOTS")
+MAX_LOTS = 10   # safety cap on the lots a session may trade
+LOTS_KEY_BY_MODE = {"LIVE_ORDER": "LIVE_LOTS", "PAPERTRADE_LIVE": "PAPER_LOTS", "BACKTEST": "BACKTEST_LOTS"}
+
+
+def lots_for_mode(config: dict, run_mode: str) -> int:
+    """Lots for a run mode (LIVE_ORDER / PAPERTRADE_LIVE / BACKTEST) from the config; 1 when unknown."""
+    key = LOTS_KEY_BY_MODE.get(str(run_mode or "").strip().upper())
+    try:
+        lots = int(config.get(key, 1)) if key else 1
+    except (TypeError, ValueError):
+        lots = 1
+    return lots if 1 <= lots <= MAX_LOTS else 1   # out of range: 1 lot, never more
 
 
 def load_editable_config() -> dict[str, Any]:
@@ -32,8 +50,10 @@ def load_editable_config() -> dict[str, Any]:
                 value = saved[key]
                 if key == "ENABLE_MFE_EXIT":
                     value = bool(value) if isinstance(value, bool) else str(value).strip().lower() in {"1", "true", "yes", "on"}
-                elif key in {"FIXED_SL_POINTS", "MAX_TRADES", "MTF_STRICTNESS"}:
+                elif key in INT_KEYS:
                     value = int(value)
+                    if key in LOTS_KEYS and not 1 <= value <= MAX_LOTS:
+                        value = DEFAULTS[key]   # an out-of-range saved value falls back to 1 lot
                 else:
                     value = str(value).strip()
                 if value != "":
@@ -50,8 +70,14 @@ def save_editable_config(updates: dict[str, Any]) -> dict[str, Any]:
             value = updates[key]
             if key == "ENABLE_MFE_EXIT":
                 value = value if isinstance(value, bool) else str(value).strip().lower() in {"1", "true", "yes", "on"}
-            elif key in {"FIXED_SL_POINTS", "MAX_TRADES", "MTF_STRICTNESS"}:
-                value = int(value)
+            elif key in INT_KEYS:
+                try:
+                    number = float(value)
+                except (TypeError, ValueError):
+                    raise ValueError(f"{key} must be a whole number") from None
+                if number != int(number):
+                    raise ValueError(f"{key} must be a whole number")
+                value = int(number)
             else:
                 value = str(value).strip()
             if value == "" or value is None:
@@ -70,6 +96,9 @@ def save_editable_config(updates: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("FIXED_SL_POINTS must be positive")
     if values["MAX_TRADES"] <= 0:
         raise ValueError("MAX_TRADES must be positive")
+    for key in LOTS_KEYS:
+        if not 1 <= values[key] <= MAX_LOTS:
+            raise ValueError(f"{key} must be a whole number from 1 to {MAX_LOTS}")
     with open(CONFIG_PATH, "w", encoding="utf-8") as config_file:
         json.dump(values, config_file, indent=2)
         config_file.write("\n")
