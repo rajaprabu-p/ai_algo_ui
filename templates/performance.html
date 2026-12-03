@@ -77,15 +77,52 @@
       font-family: Arial, sans-serif; font-size: 14px;
     }
     a { color: var(--gain); }
-    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
-    h1 { margin: 0; font-size: 22px; color: var(--title); display: flex; align-items: center; gap: 8px; letter-spacing: 0.3px; }
-    h1 .sub { font-weight: 400; color: var(--text-secondary); }
-    .logo { width: 26px; height: 26px; flex: 0 0 auto; border-radius: 7px; box-shadow: 0 2px 8px rgba(15, 118, 110, 0.22); }
-    .back {
-      text-decoration: none; padding: 6px 12px; border-radius: 8px; font-weight: 600;
+    /* Header: same layout and sizes as the dashboard's (index.html .page-header). */
+    header { display: flex; align-items: center; gap: 12px 1.6rem; flex-wrap: wrap; margin-bottom: 16px; }
+    h1 { margin: 0; font-size: 32px; color: var(--title); display: flex; align-items: center; gap: 0.55rem; letter-spacing: 0.3px; }
+    .header-nav { display: flex; gap: 0.4rem; }
+    .nav-link {
+      display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.45rem 0.7rem; border-radius: 8px;
+      color: var(--title); font-weight: 600; font-size: 16px; text-decoration: none; white-space: nowrap;
+    }
+    .nav-link:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); }
+    .nav-link.active { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+    .header-actions { margin-left: auto; display: flex; align-items: center; gap: 0.9rem; }
+    .hdr-menu { position: relative; }
+    .hdr-menu > summary { list-style: none; cursor: pointer; user-select: none; }
+    .hdr-menu > summary::-webkit-details-marker { display: none; }
+    .hdr-pill, .hdr-logout {
+      height: 40px; box-sizing: border-box; padding: 0 0.85rem; border-radius: 10px; margin: 0;
+      display: inline-flex; align-items: center; gap: 0.45rem; font-weight: 600; font-size: 15px; white-space: nowrap;
+    }
+    .hdr-pill { background: var(--surface); border: 1px solid var(--border); color: var(--text-secondary); }
+    .hdr-pill[data-state="valid"] { color: var(--good-text); background: color-mix(in srgb, var(--good-text) 8%, var(--surface)); border-color: color-mix(in srgb, var(--good-text) 25%, transparent); }
+    .hdr-pill[data-state="missing"], .hdr-pill[data-state="expired"] { color: var(--bad-text); background: color-mix(in srgb, var(--bad-text) 8%, var(--surface)); border-color: color-mix(in srgb, var(--bad-text) 25%, transparent); }
+    .hdr-logout { border: none; cursor: pointer; background: var(--accent); color: var(--on-accent); }
+    .hdr-logout:hover { filter: brightness(0.92); }
+    .hdr-icon, .hdr-caret { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .hdr-icon circle { fill: currentColor; stroke: none; }
+    .hdr-caret { width: 16px; height: 16px; opacity: 0.8; }
+    .hdr-menu[open] .hdr-caret { transform: rotate(180deg); }
+    .hdr-panel {
+      position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; width: min(380px, 90vw); box-sizing: border-box;
+      background: var(--surface); color: var(--text-primary); border: 1px solid var(--border); border-radius: 10px;
+      padding: 0.7rem; box-shadow: var(--shadow);
+    }
+    .hdr-panel-title { font-weight: 700; color: var(--title); margin-bottom: 0.35rem; }
+    .hdr-panel-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0.55rem 0 0.2rem; }
+    .hdr-panel-actions button {
+      padding: 0.5rem 0.8rem; border: none; border-radius: 8px; cursor: pointer; font-weight: 600;
       background: var(--accent); color: var(--on-accent);
     }
-    .back:hover { filter: brightness(0.92); }
+    #kiteStatus { font-size: 13px; overflow-wrap: anywhere; }
+    #kiteStatus:empty { display: none; }
+    .kite-ok { color: var(--good-text); } .kite-bad { color: var(--bad-text); }
+    @media (max-width: 700px) {
+      h1 { font-size: 24px; }
+      .header-actions { gap: 0.5rem; }
+    }
+    .logo { width: 22px; height: 22px; flex: 0 0 auto; border-radius: 7px; box-shadow: 0 2px 8px rgba(15, 118, 110, 0.22); }
     h2 { margin: 0 0 8px; font-size: 15px; color: var(--text-primary); }
     /* Card titles become the dashboard's teal-to-blue section band. */
     .card > h2 {
@@ -215,9 +252,41 @@
         <path d="M18 39l8-6 7 2 8-10 11-4" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
         <text x="32" y="34" text-anchor="middle" font-family="Arial, sans-serif" font-size="24" font-weight="700" fill="#fbbf24">₹</text>
       </svg>
-      <span>RP Algo</span><span class="sub">· Performance</span>
+      <span>RP Algo</span>
     </h1>
-    <a class="back" href="/">&larr; Back to dashboard</a>
+    <!-- Same header as the dashboard (index.html): title + page links left, Kite and Logout right. -->
+    <nav class="header-nav" aria-label="Pages">
+      <a href="/" class="nav-link">
+        <svg class="hdr-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7M6 9.5V20h12V9.5"/></svg>
+        Dashboard
+      </a>
+      <a href="/performance" class="nav-link active" aria-current="page">
+        <svg class="hdr-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16M7 16v-5M12 16V7M17 16v-8"/></svg>
+        Performance
+      </a>
+    </nav>
+    <div class="header-actions">
+      <details class="hdr-menu" id="brokerMenu">
+        <summary class="hdr-pill" id="brokerPill" data-state="unknown">
+          <svg class="hdr-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8.5a15 15 0 0 1 20 0M5.5 12a10 10 0 0 1 13 0M9 15.5a5 5 0 0 1 6 0"/><circle cx="12" cy="19" r="1.2"/></svg>
+          <span id="brokerPillText">Kite token</span>
+          <svg class="hdr-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </summary>
+        <div class="hdr-panel">
+          <div class="hdr-panel-title">Zerodha Kite</div>
+          <div id="kiteTokenStatus">Loading...</div>
+          <div class="hdr-panel-actions">
+            <button type="button" id="kiteLogin">Open Kite Login</button>
+            <button type="button" id="kiteLoginTest">Test Kite Login</button>
+          </div>
+          <div id="kiteStatus"></div>
+        </div>
+      </details>
+      <button type="button" id="logout" class="hdr-logout">
+        <svg class="hdr-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H4"/></svg>
+        Logout
+      </button>
+    </div>
   </header>
 
   <div class="filters" role="group" aria-label="Filters">
@@ -1378,6 +1447,58 @@
     view = savedView;
     restoreFilters();
     setView(savedView, true);
+
+    // Header (same as the dashboard): Kite token status, Kite login actions, menus, logout.
+    function renderKiteToken(token){
+      if(!token) return;
+      const pill = document.getElementById('brokerPill');
+      pill.dataset.state = token.state || 'unknown';
+      pill.title = token.message || '';
+      document.getElementById('brokerPillText').textContent =
+        token.state === 'valid' ? 'Kite connected' : (token.state === 'unknown' ? 'Kite token' : 'Connect Broker');
+      const status = document.getElementById('kiteTokenStatus');
+      status.textContent = token.message || '';
+      status.className = token.state === 'valid' ? 'kite-ok' : (token.state === 'unknown' ? '' : 'kite-bad');
+    }
+    async function loadKiteToken(){
+      try {
+        const r = await fetch('/api/status?name=v28');
+        if(r.status === 401){ location.href = '/login'; return; }
+        renderKiteToken((await r.json()).kite_token);
+      } catch(e) {}
+    }
+    loadKiteToken();
+    setInterval(loadKiteToken, 60000);
+    document.getElementById('kiteLogin').addEventListener('click', async () => {
+      const r = await fetch('/api/kite/login_url');
+      const j = await r.json().catch(() => ({ok: false, msg: 'Invalid server response'}));
+      if(!j.ok){ alert('Error: ' + j.msg); return; }
+      window.open(j.login_url, '_blank');
+      document.getElementById('kiteStatus').textContent = 'Opened the Kite login page in a new tab.';
+    });
+    document.getElementById('kiteLoginTest').addEventListener('click', async () => {
+      const out = document.getElementById('kiteStatus');
+      out.className = '';
+      out.textContent = 'Running Kite login test...';
+      const r = await fetch('/api/kite/test_login', {method: 'POST'});
+      const j = await r.json().catch(() => ({ok: false, msg: 'Invalid server response'}));
+      out.className = j.ok ? 'kite-ok' : 'kite-bad';
+      const d = j.kite_user_details || {};
+      out.textContent = j.ok
+        ? 'Kite login test passed' + (d.user_id ? ' | User ID: ' + d.user_id : '') + (d.user_name ? ' | Name: ' + d.user_name : '')
+        : (j.msg || 'Kite login test failed') + (j.exit_code !== undefined ? ' (exit: ' + j.exit_code + ')' : '');
+      loadKiteToken();
+    });
+    document.addEventListener('click', e => {
+      document.querySelectorAll('details.hdr-menu[open]').forEach(menu => { if(!menu.contains(e.target)) menu.open = false; });
+    });
+    document.getElementById('logout').addEventListener('click', () => {
+      const form = document.createElement('form');
+      form.method = 'POST';
+      form.action = '/logout';
+      document.body.appendChild(form);
+      form.submit();
+    });
   </script>
   <footer class="deploy-footer" title="{% for p in deploy.problems %}{{ p }}&#10;{% endfor %}">
     Version <strong>{{ deploy.version }}</strong> ·
