@@ -7,5 +7,8 @@
   "MTF_STRICTNESS": 1,
   "FIXED_SL_POINTS": 25,
   "MAX_TRADES": 2,
-  "ENABLE_MFE_EXIT": true
+  "ENABLE_MFE_EXIT": true,
+  "LIVE_LOTS": 1,
+  "PAPER_LOTS": 1,
+  "BACKTEST_LOTS": 1
 }
