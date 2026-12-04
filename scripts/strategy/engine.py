@@ -2760,6 +2760,26 @@ def register_symbol_exit_cooldown(live_state: Dict, option_symbol: str, exit_tim
     live_state.setdefault("symbol_last_exit_time", {})[symbol] = ts
     if exit_price is not None and safe_float(exit_price, 0.0) > 0:
         live_state.setdefault("symbol_last_exit_price", {})[symbol] = safe_float(exit_price, 0.0)
+    # The most recent exit, for seeding the rebuild's same-symbol re-entry rules
+    # (see last_exit_replay_seed).
+    live_state["last_exit_symbol"] = symbol
+
+
+def last_exit_replay_seed(live_state: Dict) -> tuple:
+    """(symbol, exit candle, exit price) of the session's last exit, or Nones.
+
+    Paper/live rebuilds start after the last exit, so the replay never sees that
+    trade and would skip the backtest's same-symbol cooldown / price-drop checks.
+    4 Dec 2026: the replay opened a 09:54 CE on the symbol exited at 09:37 (the
+    backtest blocked it); the phantom held the replay until 10:03 and its loss
+    tripped the replay's daily loss limit, so paper took no more trades.
+    """
+    symbol = str(live_state.get("last_exit_symbol") or "").strip().upper()
+    if not symbol:
+        return None, None, None
+    exit_ts = (live_state.get("symbol_last_exit_time") or {}).get(symbol)
+    exit_price = safe_float((live_state.get("symbol_last_exit_price") or {}).get(symbol), 0.0)
+    return symbol, exit_ts, (exit_price if exit_price > 0 else None)
 
 
 def is_same_symbol_reentry_blocked(live_state: Dict, option_symbol: str, signal_ts) -> bool:
@@ -5262,6 +5282,54 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
             except Exception as exc:
                 print(f"[FORCE EXIT ERROR] event_id={event_id} error={exc}")
 
+    def release_unbought_paper_order(event_id) -> None:
+        """Paper locks active_order_event_id on the rebuild's open position before the
+        entry gates run, and only a SELL unlocks it. A position whose BUY was never
+        emitted gets no SELL, so release it here. 4 Dec 2026: the lock stayed on a
+        blocked 09:54 CE all day, stopping strike refreshes and every later entry."""
+        if execution_mode != "PAPERTRADE_LIVE" or event_id is None:
+            return
+        if live_state.get("active_order_event_id") != event_id:
+            return
+        if event_id in live_state["printed_buy_event_ids"]:
+            return
+        live_state["active_order_event_id"] = None
+        paper_open = live_state.get("paper_open_position") or {}
+        if paper_open and make_entry_event_id(
+            paper_open.get("side"), paper_open.get("entry_time"), paper_open.get("option_symbol")
+        ) == event_id:
+            live_state["paper_open_position"] = None
+
+    def skip_never_bought_rebuild_trade(trade, trade_id: str, event_id) -> None:
+        """Keep a closed rebuild trade that was never bought out of later rebuilds.
+
+        Rebuilds start after the last real exit, so such a trade (a signal blocked by
+        the re-entry/stale/time gates) is replayed on every tick: its simulated loss
+        counts toward the replay's MTM and consecutive-loss guards and can stop all
+        further signals. Start later rebuilds from the candle after its exit, with
+        no re-entry cooldown: the trade was never taken, and a cooldown would have
+        blocked 4 Dec's 10:04 PE (phantom exit 10:03) that the backtest took.
+        """
+        release_unbought_paper_order(event_id)
+        entry_ts = _as_ist_timestamp(trade.get("entry_time"))
+        start_ts = _as_ist_timestamp(session_start_minute)
+        if entry_ts is not None and start_ts is not None and entry_ts < start_ts:
+            return  # restart recovery: earlier trades belong to a previous process
+        floor = after_exit_tracking_start(trade.get("exit_time"), 0)
+        if floor is None:
+            return
+        current = _as_ist_timestamp(live_state.get("phantom_trade_floor_ts"))
+        if current is not None and current >= floor:
+            return
+        live_state["phantom_trade_floor_ts"] = floor
+        if trade_id not in live_state.setdefault("phantom_trade_ids", set()):
+            live_state["phantom_trade_ids"].add(trade_id)
+            print(
+                f"[REBUILD TRADE SKIPPED] {trade.get('side')} {trade.get('option_symbol')} "
+                f"entry={trade.get('entry_time')} exit={trade.get('exit_time')} was never bought; "
+                f"rebuilds start at {floor.strftime('%H:%M:%S')} IST"
+            )
+
     def rebuild_and_print():
         sync_broker_positions_if_needed()
 
@@ -5355,6 +5423,13 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
         if execution_mode in {"LIVE_ORDER", "PAPERTRADE_LIVE"} and switch_floor is not None:
             # Strike switches happen only when flat, so no open trade starts before the floor.
             strategy_tracking_start = strike_switch_entry_floor(switch_floor, strategy_tracking_start)
+        phantom_floor = _as_ist_timestamp(live_state.get("phantom_trade_floor_ts"))
+        if execution_mode in {"LIVE_ORDER", "PAPERTRADE_LIVE"} and phantom_floor is not None:
+            # A rebuilt trade that was never bought (see the closed-trades loop) must
+            # not stay in later rebuilds: its simulated loss/position would block entries.
+            current_start = _as_ist_timestamp(strategy_tracking_start)
+            strategy_tracking_start = phantom_floor if current_start is None else max(current_start, phantom_floor)
+        seed_exit_symbol, seed_exit_time, seed_exit_price = last_exit_replay_seed(live_state)
         # The open trade is already in the execution entry count. Count only the
         # entries before it, or MAX_TRADES stops the rebuild before it can
         # re-create the open trade and its stops are never evaluated.
@@ -5376,6 +5451,9 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
             ce_token_override=safe_int(live_state.get("current_ce_token"), 0),
             pe_token_override=safe_int(live_state.get("current_pe_token"), 0),
             lock_symbols_during_open=paper_position_active or live_symbols_locked,
+            last_exit_symbol=seed_exit_symbol,
+            last_exit_time=seed_exit_time,
+            last_exit_price=seed_exit_price,
         )
 
         # PAPERTRADE_LIVE must enforce the same stop against the newest
@@ -5385,10 +5463,13 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
             paper_open = trades.attrs.get("open_position") if hasattr(trades, "attrs") else None
             paper_pending = live_state.get("paper_exit_pending") or {}
             if isinstance(paper_open, dict):
-                latest_buy = next(
+                # Newest BUY/SELL on this side and symbol; only an unsold BUY is the
+                # open paper position. A sold BUY must not be matched: 4 Dec 2026 a
+                # never-bought 09:54 CE was rewritten into the closed 09:25 CE trade.
+                latest_side_event = next(
                     (
                         event for event in reversed(live_state.get("live_events") or [])
-                        if str(event.get("event_type") or "").upper() == "BUY"
+                        if str(event.get("event_type") or "").upper() in {"BUY", "SELL"}
                         and str(event.get("side") or "").upper() == str(paper_open.get("side") or "").upper()
                         and (
                             not str(paper_open.get("option_symbol") or "")
@@ -5396,6 +5477,12 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                         )
                     ),
                     None,
+                )
+                latest_buy = (
+                    latest_side_event
+                    if latest_side_event is not None
+                    and str(latest_side_event.get("event_type") or "").upper() == "BUY"
+                    else None
                 )
                 if latest_buy is not None:
                     recorded_entry = safe_float(latest_buy.get("option_price"), 0.0)
@@ -5641,6 +5728,11 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                     # Do not replay historical strategy-only trades in LIVE_ORDER mode.
                     # Only process trades that are backed by a tracked broker entry.
                     if closed_order_event_id not in live_state["broker_positions"]:
+                        if (
+                            closed_order_event_id not in live_state["printed_buy_event_ids"]
+                            and closed_order_event_id != live_state.get("live_entry_in_progress_event_id")
+                        ):
+                            skip_never_bought_rebuild_trade(trade, trade_id, closed_order_event_id)
                         continue
                 elif is_stale_unannounced_trade(
                     trade["entry_time"],
@@ -5656,6 +5748,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                         f"(no BUY was emitted at entry time)"
                     )
                     live_state["printed_trade_ids"].add(trade_id)
+                    skip_never_bought_rebuild_trade(trade, trade_id, closed_order_event_id)
                     continue
 
                 sell_event_id = trade_id
@@ -5869,6 +5962,9 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
             pending_buy = open_position
             log_entry_diag("PENDING_BUY_CREATED_AFTER_CLOSE", pending_buy)
 
+        # Remember the candidate: if a gate below drops it, paper must not keep its lock.
+        entry_candidate = pending_buy
+
         # A funds rejection is terminal for this exact signal. Without this
         # guard, each tick rebuilds the same pending BUY and resubmits it.
         if pending_buy is not None:
@@ -5956,6 +6052,13 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                     print(f"[ENTRY RE-ENTRY BLOCK] {pending_buy['option_symbol']} skipped: {block_reason}")
                     live_state["last_reentry_block_key"] = reentry_block_key
                 pending_buy = None
+
+        if entry_candidate is not None and pending_buy is None:
+            # Blocked (stale signal, funds, max trades, time window or re-entry gate):
+            # no BUY is coming for this event, so paper must not keep it locked.
+            release_unbought_paper_order(make_entry_event_id(
+                entry_candidate.get("side"), entry_candidate.get("entry_time"), entry_candidate.get("option_symbol")
+            ))
 
         if pending_buy is not None:
             if execution_mode == "LIVE_ORDER":
@@ -7444,7 +7547,7 @@ def prepare_merged_day(spot_1m: pd.DataFrame, ce_1m: pd.DataFrame, pe_1m: pd.Dat
     return day
 
 
-def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm: float = 0.0, execution_entry_count: int = 0, tracking_start_override=None, ce_symbol_override: Optional[str] = None, pe_symbol_override: Optional[str] = None, ce_token_override: int = 0, pe_token_override: int = 0, lock_symbols_during_open: bool = False) -> pd.DataFrame:
+def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm: float = 0.0, execution_entry_count: int = 0, tracking_start_override=None, ce_symbol_override: Optional[str] = None, pe_symbol_override: Optional[str] = None, ce_token_override: int = 0, pe_token_override: int = 0, lock_symbols_during_open: bool = False, last_exit_symbol: Optional[str] = None, last_exit_time=None, last_exit_price: Optional[float] = None) -> pd.DataFrame:
     run_mode = normalize_run_mode(run_mode)
     session_trade_date = str(TRADE_DATE)
     if day is not None and not day.empty and "spot_ts" in day.columns:
@@ -7509,6 +7612,13 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
     last_completed_option_symbol = None
     last_completed_exit_time = None
     last_completed_exit_price = None  # for SAME_SYMBOL_MIN_REENTRY_DROP_POINTS check
+    if run_mode in {"LIVE_ORDER", "PAPERTRADE_LIVE"} and last_exit_symbol:
+        # The rebuild starts after the session's last exit; carry that exit in so
+        # the same-symbol cooldown and price-drop gates match the backtest.
+        last_completed_option_symbol = str(last_exit_symbol).strip().upper()
+        last_completed_exit_time = _as_ist_timestamp(last_exit_time)
+        _seed_price = safe_float(last_exit_price, 0.0)
+        last_completed_exit_price = _seed_price if _seed_price > 0 else None
     # Track last ATM symbol refresh (candle timestamp, for backtest)
     last_symbol_refresh_ts = None
     # After first completed trade, keep strike fixed and only allow CE/PE side switch.

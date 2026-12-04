@@ -532,6 +532,41 @@ class AfterExitCandleParityTests(StrategyTestCase):
                 self.assertEqual(state["symbol_last_exit_price"]["NIFTY26D0825650PE"], 195.9)
 
 
+class RebuildLastExitSeedTests(StrategyTestCase):
+    """Paper/live rebuilds start after the last exit, so they are seeded with it for
+    the backtest's same-symbol gates. 4 Dec 2026: unseeded, the replay opened a 09:54
+    CE on the symbol exited at 09:37 (backtest blocked it) and paper stopped trading."""
+
+    @staticmethod
+    def ist(hhmmss):
+        return pd.Timestamp(f"2026-12-04 {hhmmss}", tz="Asia/Kolkata")
+
+    def test_no_exit_yet_gives_no_seed(self):
+        for m in self.each_module():
+            self.assertEqual(m.last_exit_replay_seed({}), (None, None, None))
+
+    def test_seed_is_the_most_recent_exit(self):
+        for m in self.each_module():
+            state = {}
+            m.register_symbol_exit_cooldown(state, "nifty26d0825650ce", self.ist("09:37:27"), 173.75)
+            self.assertEqual(
+                m.last_exit_replay_seed(state),
+                ("NIFTY26D0825650CE", self.ist("09:37:00"), 173.75),
+            )
+            # A later exit on another symbol replaces it, like the backtest's last trade.
+            m.register_symbol_exit_cooldown(state, "NIFTY26D0825500PE", self.ist("10:06:35"), 127.75)
+            self.assertEqual(
+                m.last_exit_replay_seed(state),
+                ("NIFTY26D0825500PE", self.ist("10:06:00"), 127.75),
+            )
+
+    def test_seed_without_exit_price(self):
+        for m in self.each_module():
+            state = {}
+            m.register_symbol_exit_cooldown(state, "NIFTY26D0825650CE", self.ist("09:37:00"))
+            self.assertEqual(m.last_exit_replay_seed(state), ("NIFTY26D0825650CE", self.ist("09:37:00"), None))
+
+
 class PeriodicStrikeRefreshTests(StrategyTestCase):
     """2 Dec 2026: the paper refresh ran on a ">= 60 s" wall-clock timer that
     drifted (10:10:55, 10:11:56, 10:13:00) and never checked the 10:11 close, so
