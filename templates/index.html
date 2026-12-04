@@ -745,7 +745,6 @@
                   <th>High</th>
                   <th>High At</th>
                   <th>High Pts</th>
-                  <th>Gave Back</th>
                   <th>Exit</th>
                   <th>PnL Pts</th>
                   <th>PnL Rs</th>
@@ -754,7 +753,7 @@
                 </tr>
               </thead>
               <tbody>
-                <tr><td colspan="17">No trade details loaded.</td></tr>
+                <tr><td colspan="16">No trade details loaded.</td></tr>
               </tbody>
             </table>
           </div>
@@ -2760,7 +2759,7 @@
       function setTradeDetailsTableRows(rows){
         const tbody = document.querySelector('#pnlTable tbody');
         if(!rows || rows.length === 0){
-          tbody.innerHTML = '<tr><td colspan="17">No trade rows found in selected file(s).</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="16">No trade rows found in selected file(s).</td></tr>';
           return;
         }
 
@@ -2791,7 +2790,6 @@
             '<td>' + fmt2(r.high_during_trade) + '</td>' +
             '<td>' + fmtClock(r.high_time) + '</td>' +
             '<td>' + fmt2(r.high_points) + '</td>' +
-            '<td>' + fmt2(r.giveback_points) + '</td>' +
             '<td>' + fmt2(r.exit_price) + '</td>' +
             '<td>' + fmt2(r.pnl_points) + '</td>' +
             '<td style="color:' + color + ';font-weight:700">' + fmt2(r.pnl_rs) + '</td>' +
