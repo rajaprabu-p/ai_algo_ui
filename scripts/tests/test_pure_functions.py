@@ -567,6 +567,39 @@ class RebuildLastExitSeedTests(StrategyTestCase):
             self.assertEqual(m.last_exit_replay_seed(state), ("NIFTY26D0825650CE", self.ist("09:37:00"), None))
 
 
+class HeartbeatHelperTests(StrategyTestCase):
+    """[HEARTBEAT] log line helpers. 4 Dec 2026 paper was silent 10:04-14:50."""
+
+    @staticmethod
+    def ist(hhmmss):
+        return pd.Timestamp(f"2026-12-04 {hhmmss}", tz="Asia/Kolkata")
+
+    def test_one_slot_per_interval_on_the_clock(self):
+        for m in self.each_module():
+            self.assertEqual(m.heartbeat_slot(self.ist("10:17:42"), 15), self.ist("10:15:00"))
+            self.assertEqual(m.heartbeat_slot(self.ist("10:15:00"), 15), self.ist("10:15:00"))
+            self.assertEqual(m.heartbeat_slot(self.ist("10:29:59"), 15), self.ist("10:15:00"))
+            self.assertEqual(m.heartbeat_slot(self.ist("10:30:05"), 15), self.ist("10:30:00"))
+            self.assertIsNone(m.heartbeat_slot(None, 15))
+
+    def test_entry_check_gap(self):
+        for m in self.each_module():
+            # 4 Dec paper at 10:15: last check 09:54, newest candle 10:14 -> 20 min.
+            self.assertEqual(m.entry_check_stale_minutes(self.ist("09:54:00"), self.ist("10:14:00")), 20.0)
+            self.assertEqual(m.entry_check_stale_minutes(self.ist("10:14:00"), self.ist("10:14:00")), 0.0)
+            self.assertIsNone(m.entry_check_stale_minutes(None, self.ist("10:14:00")))
+            self.assertIsNone(m.entry_check_stale_minutes(self.ist("10:14:00"), None))
+
+    def test_last_entry_check_covers_printed_and_pending(self):
+        for m in self.each_module():
+            with mock.patch.object(m, "_ENTRY_CHECK_PENDING", {}), mock.patch.object(m, "_ENTRY_CHECK_PRINTED", set()):
+                self.assertIsNone(m.last_entry_check_ts())
+                m._ENTRY_CHECK_PRINTED.update({self.ist("09:53:00"), self.ist("09:52:00")})
+                self.assertEqual(m.last_entry_check_ts(), self.ist("09:53:00"))
+                m._ENTRY_CHECK_PENDING[self.ist("09:54:00")] = "[ENTRY CHECK] 09:54 ..."
+                self.assertEqual(m.last_entry_check_ts(), self.ist("09:54:00"))
+
+
 class PeriodicStrikeRefreshTests(StrategyTestCase):
     """2 Dec 2026: the paper refresh ran on a ">= 60 s" wall-clock timer that
     drifted (10:10:55, 10:11:56, 10:13:00) and never checked the 10:11 close, so

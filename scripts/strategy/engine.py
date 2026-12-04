@@ -2667,6 +2667,39 @@ def live_rebuild_due(data_sig, last_data_sig, now_mono: float, last_rebuild_mono
     return (now_mono - last_rebuild_mono) >= heartbeat_seconds
 
 
+# [HEARTBEAT] status line (log only, paper/live): every N minutes on the clock,
+# from market open to the force exit. 4 Dec 2026 paper printed nothing from
+# 10:04 to 14:50 while its replay was stuck; this line would have shown
+# "last entry check 09:54" with a warning.
+ENABLE_HEARTBEAT_LOG = True
+HEARTBEAT_LOG_INTERVAL_MINUTES = 15
+HEARTBEAT_ENTRY_CHECK_STALE_MINUTES = 5   # warn when flat, entries open and no candle checked for this long
+
+
+def heartbeat_slot(now, interval_minutes) -> Optional[pd.Timestamp]:
+    """The clock slot `now` falls in (10:17 -> 10:15 for 15 min); one heartbeat per slot."""
+    ts = _as_ist_timestamp(now)
+    if ts is None:
+        return None
+    minutes = max(1, safe_int(interval_minutes, 15))
+    return ts.floor(f"{minutes}min")
+
+
+def last_entry_check_ts() -> Optional[pd.Timestamp]:
+    """Newest candle that got an [ENTRY CHECK] verdict (printed or still pending)."""
+    candles = [ts for ts in list(_ENTRY_CHECK_PENDING) + list(_ENTRY_CHECK_PRINTED) if ts is not None]
+    return _as_ist_timestamp(max(candles)) if candles else None
+
+
+def entry_check_stale_minutes(last_check, last_candle) -> Optional[float]:
+    """Minutes from the last checked candle to the newest completed candle (None if unknown)."""
+    check_ts = _as_ist_timestamp(last_check)
+    candle_ts = _as_ist_timestamp(last_candle)
+    if check_ts is None or candle_ts is None:
+        return None
+    return max(0.0, (candle_ts - check_ts).total_seconds() / 60.0)
+
+
 def tick_processing_lag_seconds(last_exchange_ts, now_ts) -> float:
     """Seconds between now and the exchange time of the tick being processed (0 if unknown)."""
     tick_ts = _as_ist_timestamp(last_exchange_ts)
@@ -4907,6 +4940,74 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                 live_state["last_tick_stall_logged_ts"] = now_local
             attempt_tick_stall_recovery(now_local, stall_seconds)
 
+    def emit_heartbeat() -> None:
+        """One [HEARTBEAT] status line per clock slot (log only; changes nothing)."""
+        if not ENABLE_HEARTBEAT_LOG:
+            return
+        try:
+            now_local = datetime.now(IST)
+            market_open = pd.Timestamp(f"{trade_date} 09:15", tz=IST)
+            if now_local < market_open or now_local >= force_exit_ts or live_state.get("shutdown_cleanup_done"):
+                return
+            slot = heartbeat_slot(now_local, HEARTBEAT_LOG_INTERVAL_MINUTES)
+            if slot is None or slot == live_state.get("last_heartbeat_slot"):
+                return
+
+            last_candle = latest_candle_ts(live_state.get("spot_rows"))
+            last_check = last_entry_check_ts()
+            if execution_mode == "LIVE_ORDER":
+                open_count = get_open_local_position_count(live_state)
+                in_position = open_count > 0
+                position_text = f"IN POSITION ({open_count})" if in_position else "FLAT"
+            else:
+                paper_open = live_state.get("paper_open_position") or {}
+                in_position = live_state.get("active_order_event_id") is not None
+                position_text = (
+                    f"IN POSITION {paper_open.get('side') or ''} {paper_open.get('option_symbol') or ''}".rstrip()
+                    if in_position else "FLAT"
+                )
+            final_trades = live_state.get("final_trades")
+            replay_attrs = final_trades.attrs if isinstance(final_trades, pd.DataFrame) else {}
+            replay_guard = str(replay_attrs.get("guard_stop_reason") or "") or "-"
+            replay_open = replay_attrs.get("open_position") or {}
+            session_stop = get_execution_stop_reason(final_trades if isinstance(final_trades, pd.DataFrame) else None)
+            entry_block = get_new_entry_block_reason()
+
+            parts = [
+                f"[HEARTBEAT] {now_local.strftime('%H:%M:%S')} IST",
+                f"last candle {last_candle.strftime('%H:%M') if last_candle is not None else '-'}",
+                f"last entry check {last_check.strftime('%H:%M') if last_check is not None else '-'}",
+                position_text,
+                f"symbols {live_state.get('current_ce_symbol') or '-'}/{live_state.get('current_pe_symbol') or '-'}",
+                f"trades {len(live_state.get('live_trade_events') or [])}",
+                f"realized {get_execution_realized_pnl():.2f}",
+                f"entries {'open' if not entry_block else 'closed: ' + entry_block}",
+                f"session stop {session_stop or '-'}",
+                f"replay guard {replay_guard}",
+            ]
+            if replay_open and not in_position:
+                parts.append(
+                    f"replay holds never-bought {replay_open.get('side')} {replay_open.get('option_symbol')} "
+                    f"from {_as_ist_timestamp(replay_open.get('entry_time')).strftime('%H:%M') if _as_ist_timestamp(replay_open.get('entry_time')) is not None else '?'}"
+                )
+            stale = entry_check_stale_minutes(last_check, last_candle)
+            if (
+                not in_position
+                and not entry_block
+                and not session_stop
+                and stale is not None
+                and stale >= HEARTBEAT_ENTRY_CHECK_STALE_MINUTES
+            ):
+                parts.append(f"WARNING no entry check for {stale:.0f} min while flat")
+            print(" | ".join(parts), flush=True)
+            # Mark the slot only once printed: this runs on the watchdog thread while
+            # the main thread updates state, so a failed read retries 5 s later.
+            live_state["last_heartbeat_slot"] = slot
+        except Exception as exc:  # never let a log line disturb the session
+            if live_state.get("last_heartbeat_error_slot") != live_state.get("last_heartbeat_slot"):
+                print(f"[HEARTBEAT ERROR] {exc}")
+                live_state["last_heartbeat_error_slot"] = live_state.get("last_heartbeat_slot")
+
     def sync_broker_positions_if_needed(force: bool = False):
         if execution_mode != "LIVE_ORDER":
             return
@@ -6848,6 +6949,7 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                         run_shutdown_cleanup("FORCE_EXIT" if live_state.get("force_exit_triggered") else "SESSION_STOP")
                         continue
                 detect_tick_stall()
+                emit_heartbeat()
                 # Run the stale-option-price safety net on a fixed 5s cadence
                 # too, independent of tick arrival: if the whole feed (not just
                 # one leg) stalls, on_ticks never runs and the tick-driven
