@@ -164,5 +164,31 @@ class StalePidFileTests(unittest.TestCase):
             self.assertTrue(Path(claim).exists())
 
 
+class StopAllTests(unittest.TestCase):
+    def test_stop_all_stops_live_sessions(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("live_v28", "v30", "my_runner", "bad name"):
+                (Path(tmp) / f"strategy_{name}.pid").write_text("1", encoding="utf-8")
+            (Path(tmp) / "strategy.pid").write_text("1", encoding="utf-8")   # legacy runner, stopped separately
+            with mock.patch.object(webapp, "WORKDIR", tmp):
+                names = webapp.managed_process_names()
+            self.assertEqual(names[:2], ["live_v28", "live_v30"])            # live sessions first
+            self.assertIn("my_runner", names)                                 # any other runner with a PID file
+            self.assertNotIn("bad name", names)
+
+            stopped = []
+            with mock.patch.object(webapp, "WORKDIR", tmp), \
+                    mock.patch.object(webapp, "stop_named_strategy",
+                                      side_effect=lambda n: (stopped.append(n) or (n == "live_v28", "stopped" if n == "live_v28" else "not_running"))), \
+                    mock.patch.object(webapp, "stop_strategy", return_value=(False, "not_running")), \
+                    webapp.app.app_context():
+                body = webapp.api_stop_all().get_json()
+            self.assertIn("live_v28", stopped)
+            self.assertIn("live_v30", stopped)
+            self.assertEqual(body["stopped"], ["live_v28"])
+            self.assertTrue(body["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

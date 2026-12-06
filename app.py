@@ -3712,11 +3712,30 @@ def api_stop():
     return jsonify(response)
 
 
+STOP_ALL_NAMES = ("live_v28", "live_v30", "v28", "v30", "weekly_options_download")   # live first
+
+
+def managed_process_names() -> list:
+    """Every runner Stop All must stop: the known names plus any other strategy_<name>.pid
+    in WORKDIR (it used to list live_order_only instead of live_v28 / live_v30, the names
+    the LIVE_ORDER button and the live auto-start use, so it never stopped a live session)."""
+    names = list(STOP_ALL_NAMES)
+    try:
+        found = os.listdir(WORKDIR)
+    except OSError:
+        found = []
+    for entry in sorted(found):
+        m = re.fullmatch(r"strategy_(.+)\.pid", entry)
+        if m and safe_process_name(m.group(1)) and m.group(1) not in names:
+            names.append(m.group(1))
+    return names
+
+
 @app.route("/api/stop-all", methods=["POST"])
 def api_stop_all():
     """Gracefully stop all strategy processes managed by this application."""
     reports = []
-    for name in ("live_order_only", "v28", "v30", "weekly_options_download"):
+    for name in managed_process_names():
         ok, msg = stop_named_strategy(name)
         reports.append({"name": name, "ok": ok, "msg": msg})
 
