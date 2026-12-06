@@ -402,6 +402,37 @@ def remove_pid() -> None:
         pass
 
 
+def pid_command_line(pid: int):
+    """Arguments of a running process (Linux /proc), or None when they cannot be read
+    (Windows, no permission, process gone)."""
+    if os.name == "nt":
+        return None
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as handle:
+            raw = handle.read()
+    except (OSError, ValueError):
+        return None
+    return [part.decode("utf-8", errors="ignore") for part in raw.split(b"\0") if part]
+
+
+def runs_dashboard_script(pid: int) -> bool:
+    """False when the PID is known to run something other than a script from scripts/.
+
+    PID files outlive their process (a reboot, a crash), and the OS reuses PIDs: a stale
+    strategy_<name>.pid could point at an unrelated process, so Start reported "resumed"
+    (the morning auto-start then started nothing) and Stop signalled that process.
+    Unknown (Windows / unreadable): True, the old behaviour.
+    """
+    args = pid_command_line(pid)
+    if args is None:
+        return True
+    for arg in args:
+        name = os.path.basename(arg)
+        if name.endswith(".py") and os.path.isfile(os.path.join(SCRIPTS_DIR, name)):
+            return True
+    return False
+
+
 def is_pid_running(pid: int) -> bool:
     if not pid:
         return False
@@ -430,7 +461,7 @@ def is_pid_running(pid: int) -> bool:
         except Exception:
             pass
         os.kill(pid, 0)
-        return True
+        return runs_dashboard_script(pid)
     except Exception:
         return False
 
@@ -445,15 +476,34 @@ def is_running() -> bool:
     return running
 
 
+START_CLAIM_STALE_SECONDS = 60   # a start takes about a second; an older claim is left over from a crash
+
+
 def claim_start_slot(pidfile: str) -> str:
-    """Atomically reserve a strategy start slot before spawning its process."""
+    """Atomically reserve a strategy start slot before spawning its process.
+
+    A claim file older than START_CLAIM_STALE_SECONDS was left by a start that died
+    before removing it; it is cleared once, or every later start would report
+    "resumed:start-in-progress" and never start.
+    """
     claim_file = f"{pidfile}.starting"
-    try:
-        fd = os.open(claim_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        os.close(fd)
-        return claim_file
-    except FileExistsError:
-        raise RuntimeError("already_running")
+    for attempt in range(2):
+        try:
+            fd = os.open(claim_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(fd)
+            return claim_file
+        except FileExistsError:
+            try:
+                stale = time.time() - os.path.getmtime(claim_file) > START_CLAIM_STALE_SECONDS
+            except OSError:
+                stale = True   # removed meanwhile: try again
+            if attempt or not stale:
+                raise RuntimeError("already_running")
+            try:
+                os.remove(claim_file)
+            except OSError:
+                pass
+    raise RuntimeError("already_running")
 
 
 def live_strategy_lock_is_held(script: str) -> bool:
@@ -673,6 +723,9 @@ def stop_strategy() -> tuple[bool, str]:
     pid = read_pid()
     if not pid:
         return False, "not_running"
+    if not is_pid_running(pid):
+        remove_pid()   # stale PID file: never signal whatever process now has this PID
+        return False, "not_running"
     try:
         if _request_graceful_stop(pid):
             remove_pid()
@@ -697,6 +750,14 @@ def stop_named_strategy(name: str) -> tuple[bool, str]:
         with open(pidfile, 'r', encoding='utf-8') as f:
             pid = int(f.read().strip() or 0)
     except Exception:
+        remove_mode(name)
+        return False, 'not_running'
+    if not is_pid_running(pid):
+        # Stale PID file (process gone, PID possibly reused): never signal that PID.
+        try:
+            os.remove(pidfile)
+        except Exception:
+            pass
         remove_mode(name)
         return False, 'not_running'
     try:

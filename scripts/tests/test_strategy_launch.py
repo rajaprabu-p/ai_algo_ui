@@ -97,5 +97,72 @@ class StartNamedStrategyTests(unittest.TestCase):
             self.assertEqual((Path(tmp) / "v30.pid").read_text(encoding="utf-8"), "4242")
 
 
+class StalePidFileTests(unittest.TestCase):
+    """A PID file can outlive its process (reboot, crash) and the OS reuses PIDs: a reused
+    PID must not count as the strategy running, and Stop must never signal it."""
+
+    PYTHON_STRATEGY = ["/root/ai_algo_ui/venv/bin/python", "-u", "/root/ai_algo_ui/scripts/v28_strategy_main.py"]
+
+    def test_only_our_scripts_count_as_ours(self):
+        cases = [
+            (self.PYTHON_STRATEGY, True),
+            (["/usr/bin/systemd-run", "--scope", "--unit=x"] + self.PYTHON_STRATEGY, True),
+            (["python3", "-u", "scripts/paper_vs_backtest.py", "--date", "2026-12-04"], True),
+            (["/usr/sbin/sshd", "-D"], False),
+            (["python3", "/opt/other/v28_strategy_main_copy.py"], False),
+            ([], False),   # kernel thread
+            (None, True),  # unknown (Windows / unreadable): old behaviour
+        ]
+        for args, expected in cases:
+            with self.subTest(args=args), mock.patch.object(webapp, "pid_command_line", return_value=args):
+                self.assertEqual(webapp.runs_dashboard_script(1234), expected)
+
+    def test_stop_never_signals_a_reused_pid(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "strategy_live_v28.pid"
+            pidfile.write_text("1234", encoding="utf-8")
+            with mock.patch.object(webapp, "pid_path_for", return_value=str(pidfile)), \
+                    mock.patch.object(webapp, "remove_mode"), \
+                    mock.patch.object(webapp, "is_pid_running", return_value=False), \
+                    mock.patch.object(webapp.os, "kill") as kill:
+                self.assertEqual(webapp.stop_named_strategy("live_v28"), (False, "not_running"))
+            kill.assert_not_called()
+            self.assertFalse(pidfile.exists())
+
+    def test_start_is_not_fooled_by_a_reused_pid(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "v28.pid"
+            pidfile.write_text("1234", encoding="utf-8")
+            with mock.patch.object(webapp, "LOGS_DIR", tmp), \
+                    mock.patch.object(webapp, "pid_path_for", return_value=str(pidfile)), \
+                    mock.patch.object(webapp, "set_active_log_path"), \
+                    mock.patch.object(webapp, "write_mode"), \
+                    mock.patch.object(webapp, "live_strategy_lock_is_held", return_value=False), \
+                    mock.patch.object(webapp, "detached_strategy_command", side_effect=lambda cmd, name: cmd), \
+                    mock.patch.object(webapp.os, "name", "posix"), \
+                    mock.patch.object(webapp.os, "kill"), \
+                    mock.patch.object(webapp, "pid_command_line", return_value=["/usr/sbin/sshd", "-D"]), \
+                    mock.patch.object(webapp.subprocess, "Popen", return_value=mock.Mock(pid=5555)):
+                ok, msg = webapp.start_named_strategy("v28", "scripts/v28_strategy_main.py", [], mode="PAPERTRADE_LIVE")
+            self.assertEqual((ok, msg), (True, "started:5555"))
+
+    def test_stale_start_claim_is_cleared(self):
+        import os
+        import tempfile
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = str(Path(tmp) / "v28.pid")
+            claim = pidfile + ".starting"
+            Path(claim).touch()
+            with self.assertRaises(RuntimeError):   # a fresh claim: a start really is in progress
+                webapp.claim_start_slot(pidfile)
+            old = time.time() - webapp.START_CLAIM_STALE_SECONDS - 5
+            os.utime(claim, (old, old))
+            self.assertEqual(webapp.claim_start_slot(pidfile), claim)   # left over from a crash: cleared
+            self.assertTrue(Path(claim).exists())
+
+
 if __name__ == "__main__":
     unittest.main()
