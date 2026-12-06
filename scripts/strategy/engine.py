@@ -8228,43 +8228,43 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
 
             if mtm_hit and mtm_reason == "DAILY_PROFIT_TARGET" and open_pnl_rs > 0:
                 # Daily profit target reached while the current trade is in profit.
-                # Activate trailing stop and let the trade run — do NOT exit immediately.
-                trailing_stop_active = True
-                updated_sl = get_trailing_stop_for_profit(
-                    entry_price,
-                    trailing_peak_points,
-                    sl,
-                    current_time=ts,
-                    stage1_triggered=trailing_stop_active,
-                )
-                sl = max(sl, updated_sl)
+                # Let the trade run on its trailing stop -- do NOT exit immediately.
+                # (The ladder was applied above.) Trailing counts as active only once the
+                # stop is above the fixed SL: forcing it True here labelled a later
+                # fixed-SL loss TRAILING_STOP_HIT.
+                if fixed_sl_price is not None and safe_float(sl, 0.0) > fixed_sl_price:
+                    trailing_stop_active = True
                 guard_stop_reason = "DAILY_PROFIT_TARGET"  # blocks new entries after this trade closes
                 day.loc[i, "guard_status"] = "PROFIT_TARGET_TRAILING"
                 mtm_hit = False  # suppress immediate MTM exit; trailing SL will manage the exit
 
-            if (
-                ENABLE_EMERGENCY_SL_ORDER
-                and emergency_sl_price is not None
-                and (option_low <= emergency_sl_price or ltp <= emergency_sl_price)
-            ):
-                exit_reason = "EMERGENCY_SL_HIT"
-                # Fill at the stop level, or at the open if the candle gapped below it.
-                exit_price = min(emergency_sl_price, option_open)
+            # One protective stop: the higher of the stop in place when this candle opened
+            # (a stop raised from this candle's high only applies from the next candle, since
+            # a 1-minute candle does not say whether its high or low came first) and the
+            # emergency SL. It is checked before the MTM guards, like live's broker SL-M and
+            # paper's stop reconcile, which fill at the stop whatever the MTM. Checking the
+            # emergency SL first filled a candle that fell through both stops at the emergency
+            # level, below the raised trailing stop live would have sold at.
+            protective_stop = safe_float(sl_before_candle, 0.0)
+            emergency_active = ENABLE_EMERGENCY_SL_ORDER and emergency_sl_price is not None
+            if emergency_active:
+                protective_stop = max(protective_stop, safe_float(emergency_sl_price, 0.0))
+            if protective_stop > 0 and (option_low <= protective_stop or ltp <= protective_stop):
+                # Labels as in paper/live: a raised stop is TRAILING_STOP_HIT, the initial
+                # stop is EMERGENCY_SL_HIT (SL_HIT only without an emergency SL order).
+                if ENABLE_TRAILING_PROFIT_EXIT and trailing_active_before_candle:
+                    exit_reason = "TRAILING_STOP_HIT"
+                elif emergency_active:
+                    exit_reason = "EMERGENCY_SL_HIT"
+                else:
+                    exit_reason = "SL_HIT"
+                # A gap through the stop fills at the open, otherwise at the stop level.
+                exit_price = min(protective_stop, option_open)
             elif mtm_hit:
                 exit_reason = mtm_reason
                 exit_price = ltp
                 guard_stop_reason = mtm_reason
                 day.loc[i, "guard_status"] = mtm_reason
-            elif option_low <= sl_before_candle or ltp <= sl_before_candle:
-                # Check the candle against the stop in place when it opened: a 1-minute
-                # candle does not say whether its high or its low came first, so a stop
-                # raised from this candle's high only applies from the next candle.
-                if ENABLE_TRAILING_PROFIT_EXIT and trailing_active_before_candle:
-                    exit_reason = "TRAILING_STOP_HIT"
-                else:
-                    exit_reason = "SL_HIT"
-                # A gap through the stop fills at the open, otherwise at the stop level.
-                exit_price = min(sl_before_candle, option_open)
             elif (
                 ENABLE_MFE_EXIT
                 and trade_age >= timedelta(minutes=max(1, safe_int(MFE_EXIT_AFTER_MINUTES, 45)))
