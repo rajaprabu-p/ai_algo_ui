@@ -498,6 +498,45 @@ def mtm_guard_status(current_mtm_rs: float) -> tuple[bool, str]:
 profit_lock_active = False
 profit_lock_level = 0.0
 completed_trades_for_profit_lock = 0
+# Paper/live: the lock state backed by real trades. Each rebuild replays from this
+# state and is restored to it afterwards; a replay's arming is promoted only once
+# every trade it replayed was really bought (see promote_replay_profit_lock), so a
+# phantom rebuild trade can no longer arm the lock for the rest of the session.
+committed_profit_lock_active = False
+committed_profit_lock_level = 0.0
+
+
+def restore_committed_profit_lock() -> None:
+    global profit_lock_active, profit_lock_level
+    profit_lock_active = committed_profit_lock_active
+    profit_lock_level = committed_profit_lock_level
+
+
+def replay_trade_event_ids(trades) -> List[str]:
+    """Entry event ids of the trades a rebuild replayed: closed ones and the open one."""
+    ids = []
+    if isinstance(trades, pd.DataFrame):
+        if not trades.empty and {"side", "entry_time"}.issubset(trades.columns):
+            for _, trade in trades.iterrows():
+                ids.append(make_entry_event_id(trade["side"], trade["entry_time"], trade.get("option_symbol")))
+        open_pos = trades.attrs.get("open_position")
+        if isinstance(open_pos, dict):
+            ids.append(make_entry_event_id(open_pos.get("side"), open_pos.get("entry_time"), open_pos.get("option_symbol")))
+    return ids
+
+
+def promote_replay_profit_lock(replay_state, real_event_ids) -> bool:
+    """Commit the lock a previous rebuild armed if every trade it replayed was really
+    bought (BUY emitted / broker entry). Returns True when the lock was committed."""
+    global committed_profit_lock_active, committed_profit_lock_level
+    if committed_profit_lock_active or not isinstance(replay_state, dict) or not replay_state.get("active"):
+        return False
+    if not all(eid in real_event_ids for eid in (replay_state.get("event_ids") or [])):
+        return False
+    committed_profit_lock_active = True
+    committed_profit_lock_level = safe_float(replay_state.get("level"), 0.0)
+    print(f"[PROFIT LOCK COMMITTED] Lock Level={committed_profit_lock_level:.2f}")
+    return True
 
 
 def execution_profit_lock_hit(realized_pnl_rs: float, completed_trades: int, has_open_trade: bool) -> bool:
@@ -510,7 +549,7 @@ def execution_profit_lock_hit(realized_pnl_rs: float, completed_trades: int, has
     stop the session and close a winning trade the moment the lock arms
     (20 Nov 2026 v28 paper: realized 627 vs level ~1830).
     """
-    global profit_lock_active, profit_lock_level
+    global profit_lock_active, profit_lock_level, committed_profit_lock_active, committed_profit_lock_level
     if not ENABLE_PROFIT_LOCK:
         return False
     if (
@@ -521,6 +560,10 @@ def execution_profit_lock_hit(realized_pnl_rs: float, completed_trades: int, has
         profit_lock_active = True
         profit_lock_level = realized_pnl_rs * PROFIT_LOCK_PERCENT
         print(f"[PROFIT LOCK ARMED] MTM={realized_pnl_rs:.2f} Lock Level={profit_lock_level:.2f}")
+    if profit_lock_active and not committed_profit_lock_active:
+        # Armed from real realized P&L here (or already promoted): keep it across rebuilds.
+        committed_profit_lock_active = True
+        committed_profit_lock_level = profit_lock_level
     if has_open_trade:
         return False
     return profit_lock_active and realized_pnl_rs <= profit_lock_level
@@ -5539,6 +5582,14 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
             if execution_mode == "LIVE_ORDER"
             else int(live_state.get("active_order_event_id") is not None)
         )
+        # Profit lock: promote the previous rebuild's arming if all its trades were really
+        # bought (their BUY events are emitted after that rebuild), then replay from the
+        # committed state.
+        _real_event_ids = set(live_state.get("printed_buy_event_ids") or set()) | set(
+            (live_state.get("broker_positions") or {}).keys()
+        )
+        promote_replay_profit_lock(live_state.get("profit_lock_replay_state"), _real_event_ids)
+        restore_committed_profit_lock()
         trades = run_single_day_test(
             day,
             execution_mode,
@@ -5556,6 +5607,14 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
             last_exit_time=seed_exit_time,
             last_exit_price=seed_exit_price,
         )
+        # Remember what this replay armed and on which trades; the session stop check
+        # (execution_profit_lock_hit) sees only the committed lock until it is promoted.
+        live_state["profit_lock_replay_state"] = {
+            "active": bool(profit_lock_active),
+            "level": safe_float(profit_lock_level, 0.0),
+            "event_ids": replay_trade_event_ids(trades),
+        }
+        restore_committed_profit_lock()
 
         # PAPERTRADE_LIVE must enforce the same stop against the newest
         # completed option candle even if an incremental rebuild leaves the

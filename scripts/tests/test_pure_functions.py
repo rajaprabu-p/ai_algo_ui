@@ -301,7 +301,8 @@ class ExecutionProfitLockTests(StrategyTestCase):
                     PROFIT_LOCK_AFTER_TRADE_NO=1)
 
     def run_lock(self, m, armed_level, realized, completed, has_open_trade):
-        state = dict(profit_lock_active=armed_level is not None, profit_lock_level=armed_level or 0.0)
+        state = dict(profit_lock_active=armed_level is not None, profit_lock_level=armed_level or 0.0,
+                     committed_profit_lock_active=False, committed_profit_lock_level=0.0)
         with mock.patch.multiple(m, **self.SETTINGS, **state), mock.patch("builtins.print"):
             return m.execution_profit_lock_hit(realized, completed, has_open_trade), m.profit_lock_level
 
@@ -322,6 +323,52 @@ class ExecutionProfitLockTests(StrategyTestCase):
             self.assertEqual(self.run_lock(m, None, 3000.0, 0, False), (False, 0.0))   # no completed trade
             with mock.patch.object(m, "ENABLE_PROFIT_LOCK", False):
                 self.assertFalse(m.execution_profit_lock_hit(0.0, 5, False))
+
+
+class ReplayProfitLockTests(StrategyTestCase):
+    """A rebuild's profit-lock arming is kept only once every trade it replayed was
+    really bought; a phantom rebuild trade must not arm the lock for the session."""
+
+    CLEAN = dict(profit_lock_active=False, profit_lock_level=0.0,
+                 committed_profit_lock_active=False, committed_profit_lock_level=0.0)
+
+    def test_promotes_only_when_all_replayed_trades_were_bought(self):
+        for m in self.each_module():
+            replay = {"active": True, "level": 1832.0, "event_ids": ["CE|t1|A", "PE|t2|B"]}
+            with mock.patch.multiple(m, **self.CLEAN), mock.patch("builtins.print"):
+                self.assertFalse(m.promote_replay_profit_lock(replay, {"CE|t1|A"}))   # PE|t2 phantom
+                m.restore_committed_profit_lock()
+                self.assertEqual((m.profit_lock_active, m.profit_lock_level), (False, 0.0))
+                self.assertTrue(m.promote_replay_profit_lock(replay, {"CE|t1|A", "PE|t2|B"}))
+                m.restore_committed_profit_lock()
+                self.assertEqual((m.profit_lock_active, m.profit_lock_level), (True, 1832.0))
+
+    def test_unarmed_replay_and_committed_lock_are_left_alone(self):
+        for m in self.each_module():
+            with mock.patch.multiple(m, **self.CLEAN), mock.patch("builtins.print"):
+                self.assertFalse(m.promote_replay_profit_lock({"active": False, "level": 0.0, "event_ids": []}, set()))
+                self.assertFalse(m.promote_replay_profit_lock(None, set()))
+                m.committed_profit_lock_active, m.committed_profit_lock_level = True, 2100.0
+                # An armed lock keeps its level, as in the backtest.
+                self.assertFalse(m.promote_replay_profit_lock({"active": True, "level": 3000.0, "event_ids": []}, set()))
+                self.assertEqual(m.committed_profit_lock_level, 2100.0)
+
+    def test_realized_arming_is_committed(self):
+        for m in self.each_module():
+            with mock.patch.multiple(m, **self.CLEAN, ENABLE_PROFIT_LOCK=True, PROFIT_LOCK_TRIGGER_RS=2500,
+                                     PROFIT_LOCK_PERCENT=0.70, PROFIT_LOCK_AFTER_TRADE_NO=1),                     mock.patch("builtins.print"):
+                m.execution_profit_lock_hit(3000.0, 1, False)
+                m.profit_lock_active, m.profit_lock_level = False, 0.0   # a rebuild resets working state
+                m.restore_committed_profit_lock()
+                self.assertEqual((m.profit_lock_active, m.profit_lock_level), (True, 2100.0))
+
+    def test_replay_trade_event_ids(self):
+        for m in self.each_module():
+            trades = pd.DataFrame([{"side": "CE", "entry_time": "2026-12-04 09:25:00+05:30", "option_symbol": "nifty1ce"}])
+            trades.attrs["open_position"] = {"side": "PE", "entry_time": "2026-12-04 10:00:00+05:30", "option_symbol": "NIFTY1PE"}
+            self.assertEqual(m.replay_trade_event_ids(trades), [
+                "CE|2026-12-04 09:25:00+05:30|NIFTY1CE", "PE|2026-12-04 10:00:00+05:30|NIFTY1PE"])
+            self.assertEqual(m.replay_trade_event_ids(pd.DataFrame()), [])
 
 
 class StrikeSwitchReplayTests(StrategyTestCase):
