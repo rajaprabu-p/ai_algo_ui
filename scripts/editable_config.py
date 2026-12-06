@@ -103,7 +103,14 @@ def save_editable_config(updates: dict[str, Any]) -> dict[str, Any]:
     for key in LOTS_KEYS:
         if not 1 <= values[key] <= MAX_LOTS:
             raise ValueError(f"{key} must be a whole number from 1 to {MAX_LOTS}")
-    with open(CONFIG_PATH, "w", encoding="utf-8") as config_file:
+    # Write a temp file and rename it into place: running paper/live sessions re-read this
+    # file on every tick, and a read between truncate and write got invalid JSON and fell
+    # back to DEFAULTS for that tick (e.g. MTF_MODE AUTO instead of the saved MANUAL).
+    tmp_path = CONFIG_PATH + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as config_file:
         json.dump(values, config_file, indent=2)
         config_file.write("\n")
+        config_file.flush()
+        os.fsync(config_file.fileno())
+    os.replace(tmp_path, CONFIG_PATH)
     return values

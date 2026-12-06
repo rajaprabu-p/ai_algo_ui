@@ -55,6 +55,27 @@ class LotsConfigTests(unittest.TestCase):
                     ec.save_editable_config({"LIVE_LOTS": bad})
         self.assertFalse(os.path.exists(self.path))   # nothing written
 
+    def test_save_replaces_the_file_atomically(self):
+        # Running sessions re-read the file on every tick: the save must swap in a complete
+        # file (temp file + rename), never leave it truncated or leave the temp file behind.
+        self.write({"MTF_MODE": "MANUAL"})
+        real_replace, seen = os.replace, {}
+
+        def checking_replace(src, dst):
+            with open(dst, encoding="utf-8") as fh:
+                seen["old"] = json.load(fh)   # the old file is intact until the rename
+            with open(src, encoding="utf-8") as fh:
+                seen["new"] = json.load(fh)   # the new file is complete before it
+            real_replace(src, dst)
+
+        ec.os.replace = checking_replace
+        self.addCleanup(setattr, ec.os, "replace", real_replace)
+        ec.save_editable_config({"MAX_TRADES": 3})
+        self.assertEqual(seen["old"], {"MTF_MODE": "MANUAL"})
+        self.assertEqual((seen["new"]["MAX_TRADES"], seen["new"]["MTF_MODE"]), (3, "MANUAL"))
+        self.assertEqual(ec.load_editable_config()["MAX_TRADES"], 3)
+        self.assertFalse(os.path.exists(self.path + ".tmp"))
+
     def test_out_of_range_saved_value_falls_back_to_one_lot(self):
         self.write({"LIVE_LOTS": 99, "PAPER_LOTS": 0, "BACKTEST_LOTS": 3})
         config = ec.load_editable_config()

@@ -1268,8 +1268,23 @@
       }
 
       async function statusLiveOrderOnly(){
-        const r = await fetch('/api/status?name=' + encodeURIComponent(getLiveOrderName()));
-        const j = await r.json();
+        let r = await fetch('/api/status?name=' + encodeURIComponent(getLiveOrderName()));
+        let j = await r.json();
+        if(!j.running){
+          // The dropdown is this browser's last pick, not necessarily the session that is
+          // running (live auto-start, another device). If the other strategy's LIVE_ORDER
+          // session is running, follow it so status, Stop and the log act on the real one.
+          const sel = document.getElementById('strategy-live-order-only');
+          for(const key of Object.keys(LIVE_ORDER_ONLY.scripts)){
+            if(!sel || key === sel.value) continue;
+            const other = await (await fetch('/api/status?name=' + encodeURIComponent('live_' + key))).json();
+            if(other.running){
+              sel.value = key;
+              j = other;
+              break;
+            }
+          }
+        }
         const statusEl = document.getElementById('status-live-order-only');
         statusEl.textContent = runningStatusText(j);
         statusEl.className = j.running ? 'status-running' : 'status-stopped';
