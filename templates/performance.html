@@ -121,6 +121,11 @@
     @media (max-width: 700px) {
       h1 { font-size: 24px; }
       .header-actions { gap: 0.5rem; }
+      /* Kite panel: span the full header width instead of hanging off the pill (it ran off-screen). */
+      header { position: relative; }
+      .header-actions, .hdr-menu { position: static; }
+      .hdr-panel { left: 0; right: 0; width: auto; }
+      .hdr-panel-actions button { flex: 1 1 0; }
     }
     .logo { width: 22px; height: 22px; flex: 0 0 auto; border-radius: 7px; box-shadow: 0 2px 8px rgba(15, 118, 110, 0.22); }
     h2 { margin: 0 0 8px; font-size: 15px; color: var(--text-primary); }
