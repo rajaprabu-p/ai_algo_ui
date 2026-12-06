@@ -7705,9 +7705,11 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
         # Live rebuilds start after the last exit, so earlier trades are not replayed
         # here, and paper records its exits outside this function. Count them so the
         # profit lock can arm during the next trade exactly as in the backtest.
-        completed_trades_for_profit_lock = max(
-            safe_int(completed_trades_for_profit_lock, 0), safe_int(execution_entry_count, 0)
-        )
+        # Reset from the session count on every rebuild (execution_entry_count excludes
+        # the open trade, so it is the completed count): replay exits used to add to the
+        # global on each rebuild and never come off, so phantom or not-yet-recorded exits
+        # could arm the lock during the session's first real trade.
+        completed_trades_for_profit_lock = safe_int(execution_entry_count, 0)
     guard_stop_reason = None
     consecutive_losses = 0
     # Track last completed trade to avoid immediate re-entry on same symbol
@@ -7851,53 +7853,57 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
                                 print(f"[SIGNAL-CLOSE STRIKE] mode={run_mode} candle={ts} spot_close={_spot:.2f} CE={_new_ce} PE={_new_pe}")
                                 _SIGNAL_CLOSE_STRIKE_LOG_KEYS.add(_signal_close_log_key)
                             if _new_ce != local_ce_symbol or _new_pe != local_pe_symbol:
-                                _old_ce = local_ce_symbol
-                                _old_pe = local_pe_symbol
-                                local_ce_symbol = _new_ce
-                                local_pe_symbol = _new_pe
-                                # In BACKTEST mode the day dataframe still holds data for the
-                                # originally-fetched option.  Re-fetch candle data for the newly
-                                # selected symbols and overwrite the remaining rows in `day` so
-                                # that entry/exit prices stay consistent with the active symbol.
-                                if run_mode == "BACKTEST":
-                                    # Include the previous candle: premium confirmation compares
-                                    # against it, and live mode reloads the new strike's history.
-                                    _remaining_idx = day.index[i - 1:]
-                                    _remaining_spot = day.loc[_remaining_idx, ["spot_ts"]].copy()
-                                    if _new_ce != _old_ce and (_new_ce_token or (run_mode == "BACKTEST" and BACKTEST_OPTION_DATA_SOURCE == "DOWNLOADED")):
-                                        try:
-                                            _ce_hist = (load_downloaded_option_history(_new_ce, session_trade_date) if BACKTEST_OPTION_DATA_SOURCE == "DOWNLOADED" else fetch_history(_kite, _new_ce_token, session_trade_date, "minute"))
-                                            if not _ce_hist.empty:
-                                                _ce_new = _ce_hist.rename(columns={"ts": "ce_ts", "open": "ce_open", "high": "ce_high", "low": "ce_low", "close": "ce_close", "volume": "ce_volume"})
-                                                _ce_merged = pd.merge_asof(
-                                                    _remaining_spot.sort_values("spot_ts"),
-                                                    _ce_new.sort_values("ce_ts"),
-                                                    left_on="spot_ts", right_on="ce_ts",
-                                                    direction="backward", tolerance=pd.Timedelta("2min"),
-                                                )
-                                                _ce_merged = _ce_merged.set_index(_remaining_spot.index)
-                                                for _c in ["ce_ts", "ce_open", "ce_high", "ce_low", "ce_close", "ce_volume"]:
-                                                    if _c in _ce_merged.columns and _c in day.columns:
-                                                        day.loc[_remaining_idx, _c] = _ce_merged[_c]
-                                        except Exception:
-                                            pass
-                                    if _new_pe != _old_pe and (_new_pe_token or (run_mode == "BACKTEST" and BACKTEST_OPTION_DATA_SOURCE == "DOWNLOADED")):
-                                        try:
-                                            _pe_hist = (load_downloaded_option_history(_new_pe, session_trade_date) if BACKTEST_OPTION_DATA_SOURCE == "DOWNLOADED" else fetch_history(_kite, _new_pe_token, session_trade_date, "minute"))
-                                            if not _pe_hist.empty:
-                                                _pe_new = _pe_hist.rename(columns={"ts": "pe_ts", "open": "pe_open", "high": "pe_high", "low": "pe_low", "close": "pe_close", "volume": "pe_volume"})
-                                                _pe_merged = pd.merge_asof(
-                                                    _remaining_spot.sort_values("spot_ts"),
-                                                    _pe_new.sort_values("pe_ts"),
-                                                    left_on="spot_ts", right_on="pe_ts",
-                                                    direction="backward", tolerance=pd.Timedelta("2min"),
-                                                )
-                                                _pe_merged = _pe_merged.set_index(_remaining_spot.index)
-                                                for _c in ["pe_ts", "pe_open", "pe_high", "pe_low", "pe_close", "pe_volume"]:
-                                                    if _c in _pe_merged.columns and _c in day.columns:
-                                                        day.loc[_remaining_idx, _c] = _pe_merged[_c]
-                                        except Exception:
-                                            pass
+                                # `day` still holds candles for the current strike. Load the new
+                                # strike's candles for the remaining rows (from the previous
+                                # candle: premium confirmation compares against it) BEFORE
+                                # switching. If a changed leg cannot be loaded, keep the current
+                                # strike: switching anyway traded the new symbol on the old
+                                # strike's prices, silently (the error was swallowed).
+                                _remaining_idx = day.index[i - 1:]
+                                _remaining_spot = day.loc[_remaining_idx, ["spot_ts"]].copy()
+                                _leg_updates = {}
+                                _load_error = None
+                                for _leg, _new_sym, _old_sym, _new_tok in (
+                                    ("ce", _new_ce, local_ce_symbol, _new_ce_token),
+                                    ("pe", _new_pe, local_pe_symbol, _new_pe_token),
+                                ):
+                                    if _new_sym == _old_sym:
+                                        continue
+                                    try:
+                                        if BACKTEST_OPTION_DATA_SOURCE == "DOWNLOADED":
+                                            _hist = load_downloaded_option_history(_new_sym, session_trade_date)
+                                        elif _new_tok:
+                                            _hist = fetch_history(_kite, _new_tok, session_trade_date, "minute")
+                                        else:
+                                            raise ValueError("no instrument token")
+                                        if _hist is None or _hist.empty:
+                                            raise ValueError("no candles")
+                                    except Exception as _load_exc:
+                                        _load_error = f"{_new_sym}: {_load_exc}"
+                                        break
+                                    _cols = [f"{_leg}_ts", f"{_leg}_open", f"{_leg}_high", f"{_leg}_low", f"{_leg}_close", f"{_leg}_volume"]
+                                    _new_leg = _hist.rename(columns={
+                                        "ts": _cols[0], "open": _cols[1], "high": _cols[2],
+                                        "low": _cols[3], "close": _cols[4], "volume": _cols[5],
+                                    })
+                                    _merged = pd.merge_asof(
+                                        _remaining_spot.sort_values("spot_ts"),
+                                        _new_leg.sort_values(_cols[0]),
+                                        left_on="spot_ts", right_on=_cols[0],
+                                        direction="backward", tolerance=pd.Timedelta("2min"),
+                                    ).set_index(_remaining_spot.index)
+                                    # Forward-fill gaps as prepare_merged_day does: a NaN price
+                                    # makes every stop comparison False, so an open trade's
+                                    # SL could not fire on those rows.
+                                    _leg_updates[_leg] = (_cols, _merged[_cols].ffill())
+                                if _load_error is not None:
+                                    print(f"[STRIKE SWITCH SKIPPED] candle={ts} keep CE={local_ce_symbol} PE={local_pe_symbol} "
+                                          f"(new candles not loaded: {_load_error})")
+                                else:
+                                    for _cols, _vals in _leg_updates.values():
+                                        day.loc[_remaining_idx, _cols] = _vals
+                                    local_ce_symbol = _new_ce
+                                    local_pe_symbol = _new_pe
                                     last_ce_prev_close = safe_float(day.iloc[i - 1].get("ce_close"), float("nan"))
                                     last_pe_prev_close = safe_float(day.iloc[i - 1].get("pe_close"), float("nan"))
                     except Exception as _ref_exc:
