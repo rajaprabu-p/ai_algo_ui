@@ -944,14 +944,37 @@ def cancel_order_if_open(kite: KiteConnect, order_id: str, variety: str = LIVE_O
         return False
 
 
-def cancel_order_and_wait(kite: KiteConnect, order_id: str) -> None:
+def cancel_order_and_wait(kite: KiteConnect, order_id: str) -> str:
+    """Cancel an order if it is still working; returns its last seen status ('' for no order)."""
     oid = str(order_id or '').strip()
-    if oid and cancel_order_if_open(kite, oid):
+    if not oid:
+        return ''
+    status = ''
+    if cancel_order_if_open(kite, oid):
         for _ in range(10):
             time.sleep(0.2)
             status = normalize_order_status(get_order_snapshot(kite, oid).get('status'))
             if status in {'CANCELLED', 'REJECTED', 'COMPLETE'}:
                 break
+    else:
+        status = normalize_order_status(get_order_snapshot(kite, oid).get('status'))
+    return status
+
+
+def log_broker_stop_cancel(symbol: str, order_id, status: str) -> None:
+    """Print one line saying what happened to the broker stop when the software exits."""
+    oid = str(order_id or '').strip()
+    if not oid:
+        return
+    if status == 'CANCELLED':
+        print(f"[BROKER STOP CANCELLED] {symbol}: stop order {oid} cancelled before the exit")
+    elif status == 'COMPLETE':
+        print(f"[BROKER STOP CANCELLED] {symbol}: stop order {oid} had already FILLED (broker stop was the exit)")
+    elif status == 'REJECTED':
+        print(f"[BROKER STOP CANCELLED] {symbol}: stop order {oid} was already REJECTED earlier")
+    else:
+        print(f"[BROKER STOP CANCEL WARNING] {symbol}: stop order {oid} still {status or 'UNKNOWN'} "
+              f"after cancel - check the Kite order book")
 
 
 def restore_emergency_sl_order(kite: KiteConnect, broker_entry: Dict, tradingsymbol: str) -> None:
@@ -2940,7 +2963,10 @@ def safe_place_live_exit_order(kite: KiteConnect, side: str, ce_symbol: str, pe_
             broker_entry["exit_in_progress"] = True
             return {"skipped": True, "skip_reason": f"EXIT_ALREADY_PENDING:{status}", "exit_order_id": existing_exit_order_id}
         if status == "COMPLETE":
-            cancel_order_and_wait(kite, broker_entry.get("emergency_sl_order_id"))
+            stop_status = cancel_order_and_wait(kite, broker_entry.get("emergency_sl_order_id"))
+            log_broker_stop_cancel(
+                str(broker_entry.get("option_symbol") or (ce_symbol if side == "CE" else pe_symbol)),
+                broker_entry.get("emergency_sl_order_id"), stop_status)
             broker_entry.update({
                 "manual_or_broker_exit_detected": True,
                 "broker_exit_order_id": existing_exit_order_id,
@@ -2958,7 +2984,8 @@ def safe_place_live_exit_order(kite: KiteConnect, side: str, ce_symbol: str, pe_
     # Cancel the broker-side SL only immediately before the exit, and read the
     # position afterwards so an SL that filled first is reflected in net_qty.
     try:
-        cancel_order_and_wait(kite, broker_entry.get("emergency_sl_order_id"))
+        stop_status = cancel_order_and_wait(kite, broker_entry.get("emergency_sl_order_id"))
+        log_broker_stop_cancel(tradingsymbol, broker_entry.get("emergency_sl_order_id"), stop_status)
     except Exception:
         print(f"[EXIT PREP WARNING] Failed to cancel emergency SL for {tradingsymbol}")
     broker_entry["exit_in_progress"] = True
