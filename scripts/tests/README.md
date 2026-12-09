@@ -9,7 +9,7 @@ backtest trades **identical**.
 venv\Scripts\python.exe scripts\tests\snapshot.py
 ```
 
-It ends with `48/48 passed`. Any `FAIL` line shows which trades changed, and
+It ends with `80/80 passed`. Any `FAIL` line shows which trades changed, and
 the temp workspace (one `console.log` and Excel per run) is kept for inspection.
 
 ## Unit tests (about 20 seconds)
@@ -25,7 +25,9 @@ the tests, so UI changes don't break them. Run everything (unit + snapshot) with
 
 ## What the snapshot covers
 
-- v28 and v30, 42 trading days (5 Oct – 4 Dec 2026), BACKTEST mode, DOWNLOADED option data.
+- v28 and v30, 40 trading days (7 Oct – 4 Dec 2026), BACKTEST mode, DOWNLOADED option data.
+  5 and 6 Oct are excluded (EXCLUDED_DATES in snapshot.py): their option data has only the
+  next week's expiry.
 - Settings pinned by `fixtures/editable_config.json` (changing the UI settings does not affect the test).
 - Spot candles from `fixtures/spot/`; option candles from `data/nifty_options/daily/`. Days missing either are skipped.
 - No network and no real keys: `fake_kite/` replaces `kiteconnect`, and scripts are copied to a temp folder without `.env`.

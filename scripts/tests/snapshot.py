@@ -61,6 +61,13 @@ class RunResult:
     seconds: float = 0.0
 
 
+# Days not tested although their files exist. 5 and 6 Oct 2026: the downloaded option
+# data has only the 13 Oct expiry, so those runs traded next week's options instead of
+# the current expiry (6 Oct). Their spot fixtures stay: 7 Oct reads 6 Oct as the
+# previous day (prev close, gap, CPR).
+EXCLUDED_DATES = {"2026-10-05", "2026-10-06"}
+
+
 def available_dates() -> list[str]:
     spot_days = {p.stem for p in SPOT_DIR.glob("*.csv")}
     option_days = set()
@@ -68,7 +75,7 @@ def available_dates() -> list[str]:
         match = re.search(r"_(\d{4}-\d{2}-\d{2})\.csv$", path.name)
         if match:
             option_days.add(match.group(1))
-    return sorted(spot_days & option_days)
+    return sorted((spot_days & option_days) - EXCLUDED_DATES)
 
 
 def prepare_workspace(root: Path) -> Path:
