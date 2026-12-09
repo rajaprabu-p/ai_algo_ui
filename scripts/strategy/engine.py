@@ -506,6 +506,12 @@ committed_profit_lock_active = False
 committed_profit_lock_level = 0.0
 
 
+def global_profit_lock_off_for_replay() -> None:
+    global profit_lock_active, profit_lock_level
+    profit_lock_active = False
+    profit_lock_level = 0.0
+
+
 def restore_committed_profit_lock() -> None:
     global profit_lock_active, profit_lock_level
     profit_lock_active = committed_profit_lock_active
@@ -5501,6 +5507,34 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                 f"rebuilds start at {floor.strftime('%H:%M:%S')} IST"
             )
 
+    def keep_lost_paper_position(trades: pd.DataFrame):
+        """Paper holds a bought, unsold position the rebuild did not re-create (no open
+        trade and no closed trade for it). Keep managing the held position so its stops
+        and the tick exit still work, and log it once: without this the position was
+        left without any exit until the force exit (9 Dec 2026)."""
+        active_id = live_state.get("active_order_event_id")
+        held = live_state.get("paper_open_position")
+        if active_id is None or not isinstance(held, dict):
+            return None
+        if active_id not in live_state["printed_buy_event_ids"]:
+            return None
+        if make_entry_event_id(held.get("side"), held.get("entry_time"), held.get("option_symbol")) != active_id:
+            return None
+        if not trades.empty and {"side", "entry_time"}.issubset(trades.columns):
+            for _, trade in trades.iterrows():
+                if make_entry_event_id(trade["side"], trade["entry_time"], trade.get("option_symbol")) == active_id:
+                    return None
+        warned = live_state.setdefault("lost_open_trade_warned_ids", set())
+        if active_id not in warned:
+            warned.add(active_id)
+            print(
+                f"[REPLAY LOST OPEN TRADE] WARNING rebuild did not re-create {held.get('side')} "
+                f"{held.get('option_symbol')} entry={held.get('entry_time')} "
+                f"(replay guard {trades.attrs.get('guard_stop_reason') or '-'}); "
+                f"managing the held position's stops directly"
+            )
+        return dict(held)
+
     def rebuild_and_print():
         sync_broker_positions_if_needed()
 
@@ -5617,6 +5651,22 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
         )
         promote_replay_profit_lock(live_state.get("profit_lock_replay_state"), _real_event_ids)
         restore_committed_profit_lock()
+        if (
+            open_execution_trades > 0
+            and profit_lock_active
+            and profit_lock_level > get_execution_realized_pnl()
+        ):
+            # The lock was armed from total MTM during the trade that is still open: a
+            # lock armed from realized P&L sits at or below it, and the session stops once
+            # realized P&L falls to the level. The rebuild starts flat after the last exit,
+            # so with the lock already on it stopped at its first candle (realized below
+            # the level) and never re-created the open trade, leaving it with no exit
+            # (9 Dec 2026 v28 paper: held from 10:47 to the 14:50 force exit, -2037.75;
+            # backtest PROFIT_LOCK_HIT at 11:00, +276.25). Replay without it: the rebuild
+            # re-arms it from the same candles inside the trade and exits with
+            # PROFIT_LOCK_HIT against total MTM, as the backtest does. The committed state
+            # is restored after the rebuild.
+            global_profit_lock_off_for_replay()
         trades = run_single_day_test(
             day,
             execution_mode,
@@ -5648,6 +5698,11 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
         # strategy result marked as open.
         if execution_mode == "PAPERTRADE_LIVE":
             paper_open = trades.attrs.get("open_position") if hasattr(trades, "attrs") else None
+            if not isinstance(paper_open, dict) and hasattr(trades, "attrs"):
+                held = keep_lost_paper_position(trades)
+                if held is not None:
+                    trades.attrs["open_position"] = held
+                    paper_open = held
             paper_pending = live_state.get("paper_exit_pending") or {}
             if isinstance(paper_open, dict):
                 # Newest BUY/SELL on this side and symbol; only an unsold BUY is the
