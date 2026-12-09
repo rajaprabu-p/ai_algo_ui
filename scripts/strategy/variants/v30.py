@@ -10,7 +10,9 @@ TRAILING_PROFIT_STAGE1 = [(25,15),(30,20),(35,25),(40,30),(45,35),(50,40),(55,45
 # Verified 2026-11-10: trades identical to the shared-list version on all 24 snapshot days.
 TRAILING_PROFIT_STAGE2 = list(TRAILING_PROFIT_STAGE1)
 
-ENTRY_SCORE_THRESHOLD = 4
+# Raised from 4 on 9 Dec 2026: score-4 entries lost in both halves of the 3-year vendor backtest.
+# Score 5 net vs 4: 3 years +14.4k, Kite 7 Oct-4 Dec +5.7k, vendor 7 Oct-7 Dec +3.3k.
+ENTRY_SCORE_THRESHOLD = 5
 
 # Trailing ladder driven by the highest completed candle CLOSE, not the intra-minute high,
 # so a spike that reverses inside the minute does not lock a rung (12 Nov: +25 touched by

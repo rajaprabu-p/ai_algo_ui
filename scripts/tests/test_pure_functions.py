@@ -74,7 +74,7 @@ class VariantSettingsTests(unittest.TestCase):
     def test_v30(self):
         m = MODULES["v30"]
         self.assertEqual(m.LOG_IDENTIFIER, "v30")
-        self.assertEqual(m.ENTRY_SCORE_THRESHOLD, 4)
+        self.assertEqual(m.ENTRY_SCORE_THRESHOLD, 5)
         self.assertEqual(m.TRAILING_PROFIT_STAGE1[:2], [(25, 15), (30, 20)])
         self.assertEqual(len(m.TRAILING_PROFIT_STAGE1), 16)
         # Same values all day, but a separate list so logs show S1 before 10:30 and S2 after.
