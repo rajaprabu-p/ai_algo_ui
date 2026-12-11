@@ -70,6 +70,7 @@ class VariantSettingsTests(unittest.TestCase):
         self.assertEqual(m.TRAILING_PROFIT_STAGE2[0], (25, 20))
         self.assertIsNot(m.TRAILING_PROFIT_STAGE1, m.TRAILING_PROFIT_STAGE2)
         self.assertFalse(m.TRAIL_ON_CLOSE)   # v28 trails on intra-minute highs
+        self.assertEqual(m.EARLY_LOCK_TRIGGER, 0)   # no early lock for v28
 
     def test_v30(self):
         m = MODULES["v30"]
@@ -83,10 +84,12 @@ class VariantSettingsTests(unittest.TestCase):
         self.assertEqual(m.get_trailing_profit_status(26.0, "10:00"), "S1:1:25->15")
         self.assertEqual(m.get_trailing_profit_status(26.0, "10:45"), "S2:1:25->15")
         self.assertTrue(m.TRAIL_ON_CLOSE)    # v30 trails on completed candle closes
+        # Breakeven lock: an intra-minute high of +25 moves the stop to entry (11 Dec 2026).
+        self.assertEqual((m.EARLY_LOCK_TRIGGER, m.EARLY_LOCK_POINTS), (25, 0))
 
     def test_shared_settings_identical(self):
         differing = {"LOG_IDENTIFIER", "ENTRY_SCORE_THRESHOLD", "TRAILING_PROFIT_STAGE1", "TRAILING_PROFIT_STAGE2",
-                     "TRAIL_ON_CLOSE", "_VARIANT", "_cli"}
+                     "TRAIL_ON_CLOSE", "EARLY_LOCK_TRIGGER", "EARLY_LOCK_POINTS", "_VARIANT", "_cli"}
         a, b = vars(MODULES["v28"]), vars(MODULES["v30"])
         for key in sorted(set(a) - differing):
             value = a[key]
@@ -164,6 +167,33 @@ class TrailingStopTests(StrategyTestCase):
                 self.assertEqual(m.get_trailing_peak_points(100.0, 170.0, 150.0, "10:31"), 50.0)
                 self.assertEqual(m.get_trailing_peak_points(100.0, 170.0, None, "10:31"), 0.0)
                 self.assertEqual(m.get_trailing_peak_points(100.0, 170.0, 150.0, "10:00"), 70.0)
+
+
+class EarlyLockTests(StrategyTestCase):
+    def test_off_when_trigger_is_zero(self):
+        for m in self.each_module():
+            with mock.patch.multiple(m, EARLY_LOCK_TRIGGER=0.0, EARLY_LOCK_POINTS=0.0):
+                self.assertEqual(m.early_lock_stop(153.4, 200.0, 128.4), 128.4)
+
+    def test_breakeven_once_high_reaches_trigger(self):
+        for m in self.each_module():
+            with mock.patch.multiple(m, EARLY_LOCK_TRIGGER=25.0, EARLY_LOCK_POINTS=0.0):
+                # 11 Dec v30 PE: entry 153.40, high 178.55 (+25.15) -> stop at entry
+                self.assertEqual(m.early_lock_stop(153.4, 178.55, 128.4), 153.4)
+                self.assertEqual(m.early_lock_stop(153.4, 178.4, 128.4), 153.4)    # exactly +25
+                self.assertEqual(m.early_lock_stop(153.4, 178.35, 128.4), 128.4)   # +24.95: not yet
+                self.assertEqual(m.early_lock_stop(153.4, 190.0, 168.4), 168.4)    # never lowers a ladder stop
+                self.assertEqual(m.early_lock_stop(0.0, 190.0, 0.0), 0.0)          # no entry price
+
+    def test_lock_points_and_tick_rounding(self):
+        for m in self.each_module():
+            with mock.patch.multiple(m, EARLY_LOCK_TRIGGER=25.0, EARLY_LOCK_POINTS=5.0):
+                self.assertEqual(m.early_lock_stop(153.42, 180.0, 128.4), 158.4)
+
+    def test_exit_step_label(self):
+        for m in self.each_module():
+            with mock.patch.multiple(m, EARLY_LOCK_TRIGGER=25.0, EARLY_LOCK_POINTS=0.0):
+                self.assertEqual(m.trailing_exit_step(153.4, 153.4), "early lock 25->0")
 
 
 class EntryStopTests(StrategyTestCase):

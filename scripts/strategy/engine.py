@@ -212,6 +212,11 @@ TRAILING_PROFIT_STAGE2_TIME = "10:30"  # HH:MM (IST); at or after this time, swi
 # Per variant: True = the trailing ladder's peak is the highest completed candle close (a spike
 # that reverses inside the minute cannot lock a rung); False = intra-minute highs / live ticks.
 TRAIL_ON_CLOSE = bool(getattr(_VARIANT, "TRAIL_ON_CLOSE", False))
+# Per variant: once the trade's HIGH (intra-minute high / live tick, not the close) reaches
+# EARLY_LOCK_TRIGGER points, the stop moves to entry + EARLY_LOCK_POINTS. 0 = off.
+# Independent of the ladder, which keeps following TRAIL_ON_CLOSE. See early_lock_stop().
+EARLY_LOCK_TRIGGER = float(getattr(_VARIANT, "EARLY_LOCK_TRIGGER", 0) or 0)
+EARLY_LOCK_POINTS = float(getattr(_VARIANT, "EARLY_LOCK_POINTS", 0) or 0)
 ENABLE_MFE_EXIT = bool(EDITABLE_CONFIG["ENABLE_MFE_EXIT"])
 MFE_MIN_POINTS = 10.0
 MFE_EXIT_AFTER_MINUTES = 10
@@ -625,6 +630,21 @@ def get_trailing_stop_for_profit(entry_price: float, pnl_points: float, current_
         if pnl_points >= float(profit_target):
             trailing_stop = max(trailing_stop, entry_price + float(stop_profit))
     return trailing_stop
+
+
+def early_lock_stop(entry_price: float, high_price, current_stop: float) -> float:
+    """The stop after the variant's early lock: entry + EARLY_LOCK_POINTS once the trade's
+    high is EARLY_LOCK_TRIGGER points above entry, else current_stop (never lowered).
+
+    Same rule in the backtest/rebuild loop (candle high; applies from the next candle),
+    the paper tick path and the live broker stop (live high). Off when the trigger is 0.
+    """
+    entry = safe_float(entry_price, 0.0)
+    if EARLY_LOCK_TRIGGER <= 0 or entry <= 0:
+        return current_stop
+    if safe_float(high_price, 0.0) - entry >= EARLY_LOCK_TRIGGER - 1e-9:
+        return max(safe_float(current_stop, 0.0), round_to_tick(entry + EARLY_LOCK_POINTS, OPTION_TICK_SIZE))
+    return current_stop
 
 
 def get_trailing_profit_status(pnl_points: float, current_time=None, stage1_triggered: bool = False) -> str:
@@ -2503,6 +2523,8 @@ def trailing_exit_step(entry_price, stop_price, exit_time=None) -> str:
         for trigger, lock in ladder or []:
             if abs(locked - float(lock)) <= OPTION_TICK_SIZE + 1e-9:
                 return f"{name} {float(trigger):g}->{float(lock):g}"
+    if EARLY_LOCK_TRIGGER > 0 and abs(locked - EARLY_LOCK_POINTS) <= OPTION_TICK_SIZE + 1e-9:
+        return f"early lock {EARLY_LOCK_TRIGGER:g}->{EARLY_LOCK_POINTS:g}"
     return f"locked {locked:+.2f}"
 
 
@@ -5179,6 +5201,12 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
                         synced["trailing_stop_price"] = trailing_stop_price
                     if min_trigger is not None and pnl_points_high >= float(min_trigger):
                         synced["trailing_stop_active"] = True
+                    # Early lock (per variant) from the live high, same rule as paper and backtest.
+                    early_stop = early_lock_stop(
+                        entry_price_actual, synced["best_price"], safe_float(synced.get("trailing_stop_price"), 0.0))
+                    if early_stop > safe_float(synced.get("trailing_stop_price"), 0.0):
+                        synced["trailing_stop_price"] = early_stop
+                        synced["trailing_stop_active"] = True
 
                     # The broker stop follows the trailing stop and is the exit; the software
                     # sells only if it has not filled shortly after the price crossed the stop.
@@ -6874,6 +6902,14 @@ def run_live_session(kite: KiteConnect, ce_symbol: str, pe_symbol: str, ce_token
             open_position, persisted_open_position,
             last_completed_option_candle_ts(live_state, side) if TRAIL_ON_CLOSE else current_time,
             current_stop, trailing_stop))
+        # Early lock (per variant) from the live high. It comes from a tick of the forming
+        # candle (also under TRAIL_ON_CLOSE), so that candle's end-of-candle check keeps the
+        # stop it opened with, as in the backtest.
+        early_stop = early_lock_stop(entry_price, best_price, trailing_stop)
+        if early_stop > safe_float(trailing_stop, 0.0):
+            open_position.update(candle_raise_updates(
+                open_position, persisted_open_position, current_time, trailing_stop, early_stop))
+            trailing_stop = early_stop
 
         previous_high_time = open_position.get("high_time") or persisted_open_position.get("high_time")
         open_position.update({
@@ -8361,6 +8397,13 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
                 if fixed_sl_price is not None and updated_sl > fixed_sl_price:
                     trailing_stop_active = True
                 sl = updated_sl
+                # Early lock (per variant): the candle HIGH reaching the trigger moves the stop
+                # to entry + lock. Like a ladder raise, it is tested from the next candle.
+                early_sl = early_lock_stop(entry_price, best_price, sl)
+                if early_sl > safe_float(sl, 0.0):
+                    sl = early_sl
+                    if fixed_sl_price is not None and sl > fixed_sl_price:
+                        trailing_stop_active = True
 
             exit_reason = None
             exit_price = None

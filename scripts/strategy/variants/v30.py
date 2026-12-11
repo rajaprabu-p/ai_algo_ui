@@ -19,3 +19,11 @@ ENTRY_SCORE_THRESHOLD = 5
 # 0.10 on a wick, exited early). 27-day backtest 2026-10-05..11-12: +22,289 -> +33,862,
 # same max drawdown; v28 (coarser ladder) was worse with it, so v28 keeps highs.
 TRAIL_ON_CLOSE = True
+
+# Breakeven lock (11 Dec 2026): once the trade's intra-minute HIGH reaches +25, the stop moves
+# to the entry price (the ladder above still follows candle closes). For a +25 spike that
+# reverses inside the minute and then falls to the stop loss (4 Dec, 11 Dec: -25 -> 0).
+# Kite 7 Oct-11 Dec: +3,489 (3 days better, none worse). Vendor 2024-Dec 2026: -12.2k
+# (2024 -17.3k; Jul-Dec 2026 +10.5k), so watch it in paper. 0 trigger = off.
+EARLY_LOCK_TRIGGER = 25
+EARLY_LOCK_POINTS = 0
