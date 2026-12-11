@@ -9,7 +9,7 @@ from typing import Any
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "editable_config.json")
 DEFAULTS: dict[str, Any] = {
     "TRACKING_START": "09:15",
-    "NO_NEW_ENTRY_AFTER": "12:00",
+    "NO_NEW_ENTRY_AFTER": "11:00",
     "FORCE_EXIT": "14:50",
     "MTF_MODE": "AUTO",
     "MTF_INTERVAL": "5min",
