@@ -163,7 +163,8 @@
     .tooltip .v { font-weight: 700; font-size: 13px; color: var(--text-primary); }
     .tooltip .k { color: var(--text-secondary); }
     .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; }
-    .grid-bd { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 12px; }
+    .grid-bd { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 900px) { .grid-bd { grid-template-columns: minmax(0, 1fr); } }
     @media (max-width: 700px) {
       body { padding: 12px; }
       select#settings { max-width: 100%; width: 100%; }
@@ -239,6 +240,10 @@
     th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--grid); font-size: 13px; white-space: nowrap; }
     th { color: var(--text-secondary); font-weight: 600; }
     td.num, th.num { text-align: right; }
+    tr.clickable { cursor: pointer; }
+    tr.clickable:hover td { background: var(--grid); }
+    tr.active td { background: var(--grid); font-weight: 700; }
+    tfoot td { font-weight: 700; border-top: 2px solid var(--border); border-bottom: none; }
     .table-wrap { overflow-x: auto; max-height: 420px; overflow-y: auto; }
     .empty { color: var(--text-muted); padding: 16px 0; }
     .loading { opacity: 0.55; transition: opacity 0.15s; }
@@ -389,6 +394,11 @@
     <div class="card">
       <h2 id="cal-title">Monthly calendar</h2>
       <div id="calendar"></div>
+    </div>
+
+    <div class="card">
+      <h2 id="monthly-title">Monthly statistics</h2>
+      <div id="monthly-table" class="table-wrap"></div>
     </div>
 
     <div class="card">
@@ -762,7 +772,7 @@
       return t;
     }
 
-    function table(columns, rows){
+    function table(columns, rows, footer){
       const tbl = el('table');
       const head = el('tr');
       columns.forEach(c => head.appendChild(el('th', c.num ? {class: 'num'} : {}, c.label)));
@@ -779,6 +789,15 @@
         body.appendChild(tr);
       });
       tbl.appendChild(body);
+      if(footer){
+        const tr = el('tr');
+        columns.forEach(c => {
+          const td = el('td', c.num ? {class: 'num'} : {}, c.value(footer));
+          if(c.sign){ const n = c.sign(footer); if(n > 0) td.classList.add('good'); else if(n < 0) td.classList.add('bad'); }
+          tr.appendChild(td);
+        });
+        tbl.appendChild(el('tfoot')).appendChild(tr);
+      }
       return tbl;
     }
 
@@ -924,13 +943,14 @@
       lastResult = result;
       const kpis = document.getElementById('kpis');
       const basis = document.getElementById('basis');
-      const ids = ['calendar', 'equity', 'drawdown', 'daily', 'daily-table', 'bd-weekday', 'bd-exit_reason', 'bd-gap_type', 'bd-cpr_type',
+      const ids = ['calendar', 'monthly-table', 'equity', 'drawdown', 'daily', 'daily-table', 'bd-weekday', 'bd-exit_reason', 'bd-gap_type', 'bd-cpr_type',
         'bd-entry_time', 'bd-peak', 'gave-back', 'rolling', 'bd-trade_number', 'bd-side'];
       if(!result || !result.daily.length){
         kpis.replaceChildren();
         basis.textContent = '';
         document.getElementById('cal-title').textContent = 'Monthly calendar';
         document.getElementById('daily-title').textContent = 'Daily results';
+        document.getElementById('monthly-title').textContent = 'Monthly statistics';
         dailyTableData = null;
         ids.forEach(id => document.getElementById(id).replaceChildren(el('div', {class: 'empty'}, 'No results for this selection.')));
         return;
@@ -990,13 +1010,21 @@
       const bdCols = [
         {label: '', value: r => r.label},
         {label: 'Count', num: true, value: r => String(r.count)},
+        {label: 'Wins', num: true, value: r => String(r.wins ?? '')},
+        {label: 'Losses', num: true, value: r => String(r.losses ?? '')},
+        {label: 'Win %', num: true, value: r => r.win_rate.toFixed(0) + '%', sign: r => r.win_rate < 50 ? -1 : 0},
         {label: 'Total', num: true, value: r => fmtRs(r.total), sign: r => r.total},
-        {label: 'Average', num: true, value: r => fmtRs(r.avg), sign: r => r.avg},
-        {label: 'Win %', num: true, value: r => r.win_rate.toFixed(0) + '%'},
       ];
       Object.entries(result.breakdowns).forEach(([key, rows]) => {
         const box = document.getElementById('bd-' + key);
-        if(box) box.replaceChildren(table(bdCols, rows));
+        // Exit reasons are all wins or all losses, so the counts add nothing there.
+        const cols = key === 'exit_reason' ? bdCols.filter(c => c.label !== 'Wins' && c.label !== 'Losses') : bdCols;
+        // Total row: sums of the groups; win % over all of them.
+        const sum = f => rows.reduce((s, r) => s + (r[f] || 0), 0);
+        const n = sum('count'), wins = sum('wins');
+        const foot = rows.length ? {label: 'Total', count: n, wins, losses: sum('losses'), total: sum('total'),
+          win_rate: n ? 100 * wins / n : 0} : null;
+        if(box) box.replaceChildren(table(cols, rows, foot));
       });
       // Trades that were up by the threshold and still closed as a loss.
       const gb = result.gave_back || {trades: [], peak_points: 20, total: 0};
@@ -1013,27 +1041,32 @@
           ], gb.trades.concat([{date: `Total (${gb.trades.length})`, entry_time: '', exit_time: '', side: '',
                                 peak_points: NaN, pnl_points: NaN, pnl: gb.total, exit_reason: ''}]))
         : el('div', {class: 'empty'}, 'None in this selection.'));
-      dailyTableData = {daily: result.daily, basis: k.basis};
+      dailyTableData = {daily: result.daily, basis: k.basis, monthly: result.monthly || [], kpis: k};
       renderDailyTable();
     }
 
-    // ---- Daily results table: all days, or one month picked in the calendar strip ----
-    let dailyMonth = null;       // 'YYYY-MM' filter; null = all days
+    // ---- Daily results table: the last DAILY_TABLE_DAYS days, or one month picked in the
+    // calendar strip or the monthly statistics table ----
+    const DAILY_TABLE_DAYS = 30;
+    let dailyMonth = null;       // 'YYYY-MM' filter; null = the last DAILY_TABLE_DAYS days
     let dailyTableData = null;   // {daily, basis} from the last single-view render
     function renderDailyTable(){
       if(!dailyTableData) return;
       const {daily, basis} = dailyTableData;
       if(dailyMonth && !daily.some(d => d.date.startsWith(dailyMonth + '-'))) dailyMonth = null;
-      const rows = dailyMonth ? daily.filter(d => d.date.startsWith(dailyMonth + '-')) : daily;
+      const rows = dailyMonth ? daily.filter(d => d.date.startsWith(dailyMonth + '-')) : daily.slice(-DAILY_TABLE_DAYS);
       const title = document.getElementById('daily-title');
       if(dailyMonth){
         const [y, m] = dailyMonth.split('-').map(Number);
-        const all = el('button', {type: 'button', style: 'float:right'}, 'Show all days');
+        const all = el('button', {type: 'button', style: 'float:right'}, `Show last ${DAILY_TABLE_DAYS} days`);
         all.addEventListener('click', () => { dailyMonth = null; renderDailyTable(); });
         title.replaceChildren(`Daily results — ${MONTHS[m - 1]} ${y} (${rows.length} day(s))`, all);
       } else {
-        title.replaceChildren(`Daily results — all days (${rows.length})`);
+        title.replaceChildren(rows.length < daily.length
+          ? `Daily results — last ${rows.length} of ${daily.length} days (pick a month to see its days)`
+          : `Daily results — all days (${rows.length})`);
       }
+      renderMonthlyTable();
       document.getElementById('daily-table').replaceChildren(table([
         {label: 'Date', value: r => r.date}, {label: 'Day', value: r => r.weekday},
         {label: 'Trades', num: true, value: r => String(r.trades)},
@@ -1045,6 +1078,60 @@
         {label: 'Drawdown', num: true, value: r => fmtRs(r.drawdown), sign: r => r.drawdown},
         {label: 'Gap', value: r => r.gap_type}, {label: 'CPR', value: r => r.cpr_type},
       ], [...rows].reverse()));
+    }
+
+    // ---- Monthly statistics: one row per month, newest first; a row click filters the daily table ----
+    function renderMonthlyTable(){
+      if(!dailyTableData) return;
+      const {daily, basis, monthly, kpis} = dailyTableData;
+      const box = document.getElementById('monthly-table');
+      if(!monthly.length){ box.replaceChildren(el('div', {class: 'empty'}, 'No results for this selection.')); return; }
+      const monthDays = key => daily.filter(d => d.date.startsWith(key + '-'));
+      const label = key => { const [y, m] = key.split('-').map(Number); return `${MONTHS[m - 1].slice(0, 3)} ${y}`; };
+      const dash = v => v === null || v === undefined ? '—' : fmtRs(v);
+      const positive = monthly.filter(m => m.pnl > 0).length;
+      document.getElementById('monthly-title').textContent =
+        `Monthly statistics — ${monthly.length} month(s), ${positive} positive`;
+      const cols = [
+        {label: 'Month', value: r => r.label || label(r.month)},
+        {label: 'Days', num: true, value: r => String(r.days)},
+        {label: 'Trades', num: true, value: r => String(r.trades)},
+        {label: 'Wins', num: true, value: r => String(r.wins)},
+        {label: 'Losses', num: true, value: r => String(r.losses)},
+        {label: 'Win %', num: true, value: r => r.win_rate.toFixed(0) + '%', sign: r => r.trades && r.win_rate < 50 ? -1 : 0},
+        {label: 'Win / loss days', num: true, value: r => `${r.winning_days} / ${r.losing_days}`},
+        {label: 'Gross', num: true, value: r => fmtRs(r.gross), sign: r => r.gross},
+        {label: 'Charges', num: true, value: r => r.charges === null ? '—' : fmtRs(-r.charges)},
+        {label: basis === 'net' ? 'Net P&L' : 'P&L (before charges)', num: true, value: r => fmtRs(r.pnl), sign: r => r.pnl},
+        {label: 'Return', num: true, value: r => fmtPct(r.ret), sign: r => r.ret},
+        {label: 'Best day', num: true, value: r => dash(r.best_day), sign: r => r.best_day || 0},
+        {label: 'Worst day', num: true, value: r => dash(r.worst_day), sign: r => r.worst_day || 0},
+        {label: 'Max drawdown', num: true, value: r => fmtRs(r.max_drawdown), sign: r => r.max_drawdown},
+        {label: 'Equity (end)', num: true, value: r => fmtRs(r.equity)},
+      ];
+      const rows = [...monthly].reverse().map(m => ({...m, ret: returnPct(monthDays(m.month))}));
+      const sum = f => monthly.reduce((s, m) => s + (m[f] || 0), 0);
+      const trades = sum('trades'), wins = sum('wins');
+      const traded = monthly.filter(m => m.best_day !== null);
+      // Footer: totals; max drawdown over the whole period (the KPI), not the worst single month.
+      const foot = {label: 'Total', days: sum('days'), trades, wins, losses: sum('losses'),
+        win_rate: trades ? 100 * wins / trades : 0, winning_days: sum('winning_days'), losing_days: sum('losing_days'),
+        gross: sum('gross'), charges: basis === 'net' ? sum('charges') : null, pnl: sum('pnl'), ret: returnPct(daily),
+        best_day: traded.length ? Math.max(...traded.map(m => m.best_day)) : null,
+        worst_day: traded.length ? Math.min(...traded.map(m => m.worst_day)) : null,
+        max_drawdown: kpis.max_drawdown, equity: monthly[monthly.length - 1].equity};
+      const tbl = table(cols, rows, foot);
+      tbl.querySelectorAll('tbody tr').forEach((tr, i) => {
+        const key = rows[i].month;
+        tr.classList.add('clickable');
+        if(key === dailyMonth) tr.classList.add('active');
+        tr.title = `Show ${label(key)} in the daily results`;
+        tr.addEventListener('click', () => {
+          dailyMonth = dailyMonth === key ? null : key;
+          calMonth = key; renderCalendar(daily); renderDailyTable();
+        });
+      });
+      box.replaceChildren(tbl);
     }
 
     // ---- Compare view: v28 vs v30 on the same source and date range ----

@@ -56,6 +56,31 @@ class ComputeTests(unittest.TestCase):
         gap = {g["label"]: g for g in r["breakdowns"]["gap_type"]}
         self.assertEqual((gap["GAP_UP"]["count"], gap["GAP_UP"]["total"]), (2, 5375))
 
+    def test_monthly_stats(self):
+        days = [
+            {"date": "2026-10-30", "trades": [t(2000, 1900), t(-1625, -1700)]},
+            {"date": "2026-11-02", "trades": [t(-3250, -3400)]},
+            {"date": "2026-11-03", "trades": []},
+            {"date": "2026-11-04", "trades": [t(1000, 930), t(500, 430)]},
+            {"date": "2026-11-05", "trades": [t(-200, -270)]},
+        ]
+        r = webapp.compute_performance(days)
+        oct_, nov = r["monthly"]
+        self.assertEqual(oct_["month"], "2026-10")
+        self.assertEqual((oct_["days"], oct_["trades"], oct_["wins"], oct_["losses"], oct_["win_rate"]), (1, 2, 1, 1, 50.0))
+        self.assertEqual((oct_["gross"], oct_["charges"], oct_["pnl"], oct_["equity"]), (375, 175, 200, 200))
+        self.assertEqual(nov["month"], "2026-11")
+        self.assertEqual((nov["days"], nov["traded_days"], nov["trades"], nov["wins"], nov["losses"]), (4, 3, 4, 2, 2))
+        self.assertEqual((nov["winning_days"], nov["losing_days"]), (1, 2))
+        self.assertEqual((nov["pnl"], nov["best_day"], nov["worst_day"]), (-2310, 1360, -3400))
+        # in-month drawdown: -3400 from the month's start, then +1360, then -270
+        self.assertEqual(nov["max_drawdown"], -3400)
+        self.assertEqual(nov["equity"], r["daily"][-1]["equity"])
+        self.assertEqual(sum(m["pnl"] for m in r["monthly"]), r["kpis"]["net_pnl"])
+        gross = webapp.compute_performance([{"date": "2026-11-02", "trades": [t(300)]}])
+        self.assertIsNone(gross["monthly"][0]["charges"])
+        self.assertEqual(webapp.compute_performance([])["monthly"], [])
+
     def test_net_basis_only_when_every_trade_has_it(self):
         net_days = [{"date": "2026-10-05", "trades": [t(1000, 930), t(-500, -570)]}]
         k = webapp.compute_performance(net_days)["kpis"]

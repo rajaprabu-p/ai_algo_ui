@@ -2716,6 +2716,52 @@ def drawdown_recovery(daily: list) -> dict:
     return {"trough_date": daily[trough_i]["date"], "recovery_days": None, "recovered": False}
 
 
+def monthly_stats(daily: list, basis: str) -> list:
+    """One row per calendar month from compute_performance's daily rows (oldest first).
+
+    Same P&L basis as the totals. Trade losses count zero or below, like the win rate
+    tile. max_drawdown is the deepest fall from a peak inside the month (starting at 0
+    on its first day); equity is the cumulative P&L at the month's last day.
+    """
+    months: dict = {}
+    for d in daily:
+        m = months.setdefault(d["date"][:7], {"month": d["date"][:7], "days": 0, "traded_days": 0, "trades": 0,
+                                              "wins": 0, "losses": 0, "winning_days": 0, "losing_days": 0,
+                                              "gross": 0.0, "charges": 0.0, "pnl": 0.0, "best_day": None,
+                                              "worst_day": None, "max_drawdown": 0.0, "_run": 0.0, "_peak": 0.0,
+                                              "equity": 0.0})
+        m["days"] += 1
+        m["traded_days"] += 1 if d["trades"] else 0
+        m["trades"] += d["trades"]
+        for t in d.get("trade_list") or []:
+            if t["pnl"] > 0:
+                m["wins"] += 1
+            else:
+                m["losses"] += 1
+        m["winning_days"] += 1 if d["pnl"] > 0 else 0
+        m["losing_days"] += 1 if d["pnl"] < 0 else 0
+        m["gross"] += d["gross"]
+        m["charges"] += d["charges"] or 0.0
+        m["pnl"] += d["pnl"]
+        if d["trades"]:
+            m["best_day"] = d["pnl"] if m["best_day"] is None else max(m["best_day"], d["pnl"])
+            m["worst_day"] = d["pnl"] if m["worst_day"] is None else min(m["worst_day"], d["pnl"])
+        m["_run"] += d["pnl"]
+        m["_peak"] = max(m["_peak"], m["_run"])
+        m["max_drawdown"] = min(m["max_drawdown"], m["_run"] - m["_peak"])
+        m["equity"] = d["equity"]
+    out = []
+    for m in months.values():
+        m.pop("_run"); m.pop("_peak")
+        for k in ("gross", "charges", "pnl", "max_drawdown", "equity"):
+            m[k] = round(m[k], 2)
+        if basis != "net":
+            m["charges"] = None
+        m["win_rate"] = round(100.0 * m["wins"] / m["trades"], 1) if m["trades"] else 0.0
+        out.append(m)
+    return sorted(out, key=lambda m: m["month"])
+
+
 def compute_performance(days: list, basis: str = "") -> dict:
     """KPIs, equity curve, drawdown and breakdowns from per-day trade lists (pure function).
 
@@ -2795,13 +2841,15 @@ def compute_performance(days: list, basis: str = "") -> dict:
         out = {}
         for row in rows:
             label = row.get(field) or "(unknown)"
-            g = out.setdefault(label, {"label": label, "count": 0, "total": 0.0, "wins": 0})
+            g = out.setdefault(label, {"label": label, "count": 0, "total": 0.0, "wins": 0, "losses": 0})
             g["count"] += 1
             g["total"] += row[value_key]
             g["wins"] += 1 if row[value_key] > 0 else 0
+            g["losses"] += 1 if row[value_key] < 0 else 0
         result = []
         for g in out.values():
-            result.append({"label": g["label"], "count": g["count"], "total": round(g["total"], 2),
+            result.append({"label": g["label"], "count": g["count"], "wins": g["wins"], "losses": g["losses"],
+                           "total": round(g["total"], 2),
                            "avg": round(g["total"] / g["count"], 2), "win_rate": round(100.0 * g["wins"] / g["count"], 1)})
         return result
 
@@ -2824,17 +2872,19 @@ def compute_performance(days: list, basis: str = "") -> dict:
                                   "peak_points": peak_points, "pnl_points": round(float(t.get("pnl_points") or 0), 2),
                                   "pnl": round(t[key], 2), "exit_reason": t.get("exit_reason", "")})
     gave_back.sort(key=lambda g: (g["pnl"], g["date"]))
+    # Day-based breakdowns count only days that traded, so Count = Wins + Losses.
+    traded_days = [d for d in daily if d["trades"]]
     breakdowns = {
         "trade_number": sorted(group(number_rows, "trade_number", "pnl"), key=lambda g: number_order.get(g["label"], 9)),
         "side": sorted(group(number_rows, "side", "pnl"), key=lambda g: g["label"]),
         "entry_time": sorted(group(trade_rows, "entry_time", "pnl"), key=lambda g: time_order.get(g["label"], 9)),
         "peak": sorted(group(trade_rows, "peak", "pnl"), key=lambda g: peak_order.get(g["label"], 9)),
-        "weekday": sorted(group(daily, "weekday", "pnl"), key=lambda g: order.get(g["label"], 9)),
+        "weekday": sorted(group(traded_days, "weekday", "pnl"), key=lambda g: order.get(g["label"], 9)),
         "exit_reason": sorted(group(trade_rows, "exit_reason", "pnl"), key=lambda g: -g["count"]),
-        "gap_type": sorted(group(daily, "gap_type", "pnl"), key=lambda g: -g["count"]),
-        "cpr_type": sorted(group(daily, "cpr_type", "pnl"), key=lambda g: -g["count"]),
+        "gap_type": sorted(group(traded_days, "gap_type", "pnl"), key=lambda g: -g["count"]),
+        "cpr_type": sorted(group(traded_days, "cpr_type", "pnl"), key=lambda g: -g["count"]),
     }
-    return {"kpis": kpis, "daily": daily, "breakdowns": breakdowns,
+    return {"kpis": kpis, "daily": daily, "monthly": monthly_stats(daily, basis), "breakdowns": breakdowns,
             "gave_back": {"peak_points": GAVE_BACK_PEAK_POINTS, "trades": gave_back,
                           "total": round(sum(g["pnl"] for g in gave_back), 2)}}
 
