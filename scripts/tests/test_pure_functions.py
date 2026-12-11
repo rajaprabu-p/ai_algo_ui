@@ -71,6 +71,8 @@ class VariantSettingsTests(unittest.TestCase):
         self.assertIsNot(m.TRAILING_PROFIT_STAGE1, m.TRAILING_PROFIT_STAGE2)
         self.assertFalse(m.TRAIL_ON_CLOSE)   # v28 trails on intra-minute highs
         self.assertEqual(m.EARLY_LOCK_TRIGGER, 0)   # no early lock for v28
+        self.assertEqual(m.EARLY_ENTRY_SCORE_THRESHOLD, 0)   # same entry score all day
+        self.assertEqual(m.entry_score_needed(pd.Timestamp("2026-12-11 09:20", tz="Asia/Kolkata")), 5)
 
     def test_v30(self):
         m = MODULES["v30"]
@@ -86,10 +88,13 @@ class VariantSettingsTests(unittest.TestCase):
         self.assertTrue(m.TRAIL_ON_CLOSE)    # v30 trails on completed candle closes
         # Breakeven lock: an intra-minute high of +25 moves the stop to entry (11 Dec 2026).
         self.assertEqual((m.EARLY_LOCK_TRIGGER, m.EARLY_LOCK_POINTS), (25, 0))
+        # Score 6 before 09:30, 5 from 09:30 (11 Dec 2026).
+        self.assertEqual((m.EARLY_ENTRY_SCORE_THRESHOLD, m.EARLY_ENTRY_BEFORE), (6, "09:30"))
 
     def test_shared_settings_identical(self):
         differing = {"LOG_IDENTIFIER", "ENTRY_SCORE_THRESHOLD", "TRAILING_PROFIT_STAGE1", "TRAILING_PROFIT_STAGE2",
-                     "TRAIL_ON_CLOSE", "EARLY_LOCK_TRIGGER", "EARLY_LOCK_POINTS", "_VARIANT", "_cli"}
+                     "TRAIL_ON_CLOSE", "EARLY_LOCK_TRIGGER", "EARLY_LOCK_POINTS",
+                     "EARLY_ENTRY_SCORE_THRESHOLD", "EARLY_ENTRY_BEFORE", "_VARIANT", "_cli"}
         a, b = vars(MODULES["v28"]), vars(MODULES["v30"])
         for key in sorted(set(a) - differing):
             value = a[key]
@@ -194,6 +199,22 @@ class EarlyLockTests(StrategyTestCase):
         for m in self.each_module():
             with mock.patch.multiple(m, EARLY_LOCK_TRIGGER=25.0, EARLY_LOCK_POINTS=0.0):
                 self.assertEqual(m.trailing_exit_step(153.4, 153.4), "early lock 25->0")
+
+
+class EarlyEntryScoreTests(StrategyTestCase):
+    def test_stricter_only_before_cutoff(self):
+        ist = lambda hm: pd.Timestamp(f"2026-12-11 {hm}", tz="Asia/Kolkata")
+        for m in self.each_module():
+            with mock.patch.multiple(m, ENTRY_SCORE_THRESHOLD=5, EARLY_ENTRY_SCORE_THRESHOLD=6, EARLY_ENTRY_BEFORE="09:30"):
+                self.assertEqual(m.entry_score_needed(ist("09:15")), 6)
+                self.assertEqual(m.entry_score_needed(ist("09:29")), 6)
+                self.assertEqual(m.entry_score_needed(ist("09:30")), 5)
+                self.assertEqual(m.entry_score_needed(ist("10:45")), 5)
+                self.assertEqual(m.entry_score_needed(None), 5)
+                self.assertIn("need=6", m.entry_check_line(ist("09:20"), 1, 5, 2, True, False, 120, 90, "SKIP"))
+                self.assertIn("need=5", m.entry_check_line(ist("09:35"), 1, 5, 2, True, False, 120, 90, "BUY"))
+            with mock.patch.multiple(m, ENTRY_SCORE_THRESHOLD=5, EARLY_ENTRY_SCORE_THRESHOLD=0):
+                self.assertEqual(m.entry_score_needed(ist("09:15")), 5)
 
 
 class EntryStopTests(StrategyTestCase):

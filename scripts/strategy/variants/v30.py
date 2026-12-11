@@ -13,6 +13,12 @@ TRAILING_PROFIT_STAGE2 = list(TRAILING_PROFIT_STAGE1)
 # Raised from 4 on 9 Dec 2026: score-4 entries lost in both halves of the 3-year vendor backtest.
 # Score 5 net vs 4: 3 years +14.4k, Kite 7 Oct-4 Dec +5.7k, vendor 7 Oct-7 Dec +3.3k.
 ENTRY_SCORE_THRESHOLD = 5
+# Stricter before 09:30 (11 Dec 2026): candles before EARLY_ENTRY_BEFORE need score 6 (all real
+# conditions; "stretched" never fires, volume always passes). Kite 7 Oct-11 Dec, 11:00 cutoff,
+# with the breakeven lock: +6,909 (32.3k -> 39.2k), but +8.7k of it from 3 days (12 Oct, 14 Oct,
+# 13 Nov). Not tested on the 3-year vendor data (score 6 all day was -11k there).
+EARLY_ENTRY_SCORE_THRESHOLD = 6
+EARLY_ENTRY_BEFORE = "09:30"
 
 # Trailing ladder driven by the highest completed candle CLOSE, not the intra-minute high,
 # so a spike that reverses inside the minute does not lock a rung (12 Nov: +25 touched by

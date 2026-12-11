@@ -299,11 +299,23 @@ def flush_entry_checks() -> None:
     _ENTRY_CHECK_PENDING.clear()
 
 
+def entry_score_needed(ts) -> int:
+    """Entry score a candle needs: EARLY_ENTRY_SCORE_THRESHOLD before EARLY_ENTRY_BEFORE
+    (when the variant sets it), else ENTRY_SCORE_THRESHOLD. Used by every run mode."""
+    if EARLY_ENTRY_SCORE_THRESHOLD > 0 and ts is not None:
+        try:
+            if pd.Timestamp(ts).strftime("%H:%M") < EARLY_ENTRY_BEFORE:
+                return EARLY_ENTRY_SCORE_THRESHOLD
+        except (TypeError, ValueError):
+            pass
+    return ENTRY_SCORE_THRESHOLD
+
+
 def entry_check_line(ts, mtf_trend, bull_score, bear_score, ce_confirm, pe_confirm, ce_px, pe_px, verdict) -> str:
     trend = {1: "BULL", -1: "BEAR"}.get(mtf_trend, "FLAT")
     return (
         f"[ENTRY CHECK] {pd.Timestamp(ts).strftime('%H:%M')} trend={trend} "
-        f"bull={bull_score} bear={bear_score} need={ENTRY_SCORE_THRESHOLD} "
+        f"bull={bull_score} bear={bear_score} need={entry_score_needed(ts)} "
         f"ce={safe_float(ce_px, 0.0):.2f} ce_conf={'Y' if ce_confirm else 'N'} "
         f"pe={safe_float(pe_px, 0.0):.2f} pe_conf={'Y' if pe_confirm else 'N'} -> {verdict}"
     )
@@ -382,6 +394,10 @@ OPTION_CONFIRM_BARS = 1
 VWAP_DISTANCE_PCT = 0.10
 VOL_MULT = 1.05
 ENTRY_SCORE_THRESHOLD = _VARIANT.ENTRY_SCORE_THRESHOLD  # set per variant in strategy/variants/
+# Per variant: a stricter entry score for candles before EARLY_ENTRY_BEFORE (HH:MM IST);
+# 0 = off (ENTRY_SCORE_THRESHOLD all day). See entry_score_needed().
+EARLY_ENTRY_SCORE_THRESHOLD = int(getattr(_VARIANT, "EARLY_ENTRY_SCORE_THRESHOLD", 0) or 0)
+EARLY_ENTRY_BEFORE = str(getattr(_VARIANT, "EARLY_ENTRY_BEFORE", "09:30") or "09:30")
 OPPOSITE_EXIT_SCORE = 5
 
 # 5-minute trend filter
@@ -8139,13 +8155,14 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
             ce_confirm = option_premium_confirm(day["ce_close"], i, prev_close=ce_prev_close)
             pe_confirm = option_premium_confirm(day["pe_close"], i, prev_close=pe_prev_close)
             mtf_trend = int(row["mtf_trend"])
+            entry_need = entry_score_needed(ts)   # stricter before EARLY_ENTRY_BEFORE when set
 
             ce_log_prev = safe_float(ce_prev_close, 0.0)
             pe_log_prev = safe_float(pe_prev_close, 0.0)
 
             # [ENTRY CHECK] summary for this candle (log only; no effect on decisions).
-            _ce_ready = mtf_trend == 1 and bull_score >= ENTRY_SCORE_THRESHOLD and ce_confirm and allow_ce_entries
-            _pe_ready = mtf_trend == -1 and bear_score >= ENTRY_SCORE_THRESHOLD and pe_confirm and allow_pe_entries
+            _ce_ready = mtf_trend == 1 and bull_score >= entry_need and ce_confirm and allow_ce_entries
+            _pe_ready = mtf_trend == -1 and bear_score >= entry_need and pe_confirm and allow_pe_entries
 
             def _check(verdict: str) -> None:
                 note_entry_check(ts, entry_check_line(ts, mtf_trend, bull_score, bear_score, ce_confirm, pe_confirm,
@@ -8154,8 +8171,8 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
             # Log entry signal analysis for diagnostics. Include source timestamps
             # and prices so live/backtest parity can be compared row by row.
             if ENTRY_DIAGNOSTICS and (
-                bull_score >= max(ENTRY_SCORE_THRESHOLD - 1, 0)
-                or bear_score >= max(ENTRY_SCORE_THRESHOLD - 1, 0)
+                bull_score >= max(entry_need - 1, 0)
+                or bear_score >= max(entry_need - 1, 0)
                 or mtf_trend == 1
                 or mtf_trend == -1
             ):
@@ -8169,9 +8186,9 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
                     f"bull_score={bull_score} bear_score={bear_score} "
                     f"ce_confirm={ce_confirm} pe_confirm={pe_confirm} mtf={mtf_label} "
                     f"ce_symbol={local_ce_symbol} pe_symbol={local_pe_symbol} "
-                    f"threshold={ENTRY_SCORE_THRESHOLD}"
+                    f"threshold={entry_need}"
                 )
-            if ENTRY_DIAGNOSTICS and mtf_trend == 1 and bull_score >= ENTRY_SCORE_THRESHOLD and not (ce_confirm and allow_ce_entries):
+            if ENTRY_DIAGNOSTICS and mtf_trend == 1 and bull_score >= entry_need and not (ce_confirm and allow_ce_entries):
                 print_entry_diag(
                     f"[ENTRY BLOCK] mode={run_mode} spot_ts={ts} side=CE "
                     f"reason={'CE_CONFIRM_FALSE' if not ce_confirm else 'CE_DISABLED_BY_CONFIG'} "
@@ -8240,7 +8257,7 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
                     )
                 continue
 
-            if mtf_trend == 1 and bull_score >= ENTRY_SCORE_THRESHOLD and ce_confirm and allow_ce_entries:
+            if mtf_trend == 1 and bull_score >= entry_need and ce_confirm and allow_ce_entries:
                 side = "CE"
                 entry_option_symbol = local_ce_symbol
                 entry_option_token = safe_int(ce_token_override, 0)
@@ -8271,14 +8288,14 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
                         f"reason={entry_reason} entry={entry_price:.2f} spot={entry_spot:.2f} "
                         f"sl={safe_float(sl, 0.0):.2f} emergency_sl={safe_float(emergency_sl_price, 0.0):.2f}"
                     )
-            elif bull_score >= ENTRY_SCORE_THRESHOLD and ce_confirm and mtf_trend != 1:
+            elif bull_score >= entry_need and ce_confirm and mtf_trend != 1:
                 # Entry signal present but MTF trend is not bullish
                 if run_mode == "BACKTEST" and ENTRY_DIAGNOSTICS:
                     day.loc[i, "guard_status"] = f"MTF_NOT_BULL(mtf={mtf_trend},bull_s={bull_score})"
-            elif mtf_trend == 1 and bull_score >= ENTRY_SCORE_THRESHOLD and ce_confirm and not allow_ce_entries:
+            elif mtf_trend == 1 and bull_score >= entry_need and ce_confirm and not allow_ce_entries:
                 day.loc[i, "guard_status"] = "CE_DISABLED_BY_CONFIG"
 
-            elif mtf_trend == -1 and bear_score >= ENTRY_SCORE_THRESHOLD and pe_confirm and allow_pe_entries:
+            elif mtf_trend == -1 and bear_score >= entry_need and pe_confirm and allow_pe_entries:
                 side = "PE"
                 entry_option_symbol = local_pe_symbol
                 entry_option_token = safe_int(pe_token_override, 0)
@@ -8308,21 +8325,21 @@ def run_single_day_test(day: pd.DataFrame, run_mode: str, previous_realized_mtm:
                         f"reason={entry_reason} entry={entry_price:.2f} spot={entry_spot:.2f} "
                         f"sl={safe_float(sl, 0.0):.2f} emergency_sl={safe_float(emergency_sl_price, 0.0):.2f}"
                     )
-            elif bear_score >= ENTRY_SCORE_THRESHOLD and pe_confirm and mtf_trend != -1:
+            elif bear_score >= entry_need and pe_confirm and mtf_trend != -1:
                 # Entry signal present but MTF trend is not bearish
                 if run_mode == "BACKTEST" and ENTRY_DIAGNOSTICS:
                     day.loc[i, "guard_status"] = f"MTF_NOT_BEAR(mtf={mtf_trend},bear_s={bear_score})"
-            elif mtf_trend == -1 and bear_score >= ENTRY_SCORE_THRESHOLD and pe_confirm and not allow_pe_entries:
+            elif mtf_trend == -1 and bear_score >= entry_need and pe_confirm and not allow_pe_entries:
                 day.loc[i, "guard_status"] = "PE_DISABLED_BY_CONFIG"
 
             if in_position:
                 _check(f"ENTRY {side} {entry_option_symbol} @ {entry_price:.2f} ({entry_reason})")
-            elif bull_score >= ENTRY_SCORE_THRESHOLD and ce_confirm and mtf_trend != 1:
+            elif bull_score >= entry_need and ce_confirm and mtf_trend != 1:
                 _check("no entry: CE signal but 5m trend not BULL")
-            elif bear_score >= ENTRY_SCORE_THRESHOLD and pe_confirm and mtf_trend != -1:
+            elif bear_score >= entry_need and pe_confirm and mtf_trend != -1:
                 _check("no entry: PE signal but 5m trend not BEAR")
-            elif (mtf_trend == 1 and bull_score >= ENTRY_SCORE_THRESHOLD and ce_confirm) or \
-                    (mtf_trend == -1 and bear_score >= ENTRY_SCORE_THRESHOLD and pe_confirm):
+            elif (mtf_trend == 1 and bull_score >= entry_need and ce_confirm) or \
+                    (mtf_trend == -1 and bear_score >= entry_need and pe_confirm):
                 _check("no entry: side disabled in settings")
             else:
                 _check("no signal")
