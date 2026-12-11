@@ -2717,15 +2717,25 @@ def drawdown_recovery(daily: list) -> dict:
 
 
 def monthly_stats(daily: list, basis: str) -> list:
-    """One row per calendar month from compute_performance's daily rows (oldest first).
+    """One row per calendar month ("month": "YYYY-MM"), oldest first. See period_stats."""
+    return period_stats(daily, basis, 7, "month")
+
+
+def yearly_stats(daily: list, basis: str) -> list:
+    """One row per calendar year ("year": "YYYY"), oldest first. See period_stats."""
+    return period_stats(daily, basis, 4, "year")
+
+
+def period_stats(daily: list, basis: str, key_len: int, name: str) -> list:
+    """One row per period (date prefix of key_len characters) from compute_performance's daily rows.
 
     Same P&L basis as the totals. Trade losses count zero or below, like the win rate
-    tile. max_drawdown is the deepest fall from a peak inside the month (starting at 0
-    on its first day); equity is the cumulative P&L at the month's last day.
+    tile. max_drawdown is the deepest fall from a peak inside the period (starting at 0
+    on its first day); equity is the cumulative P&L at the period's last day.
     """
     months: dict = {}
     for d in daily:
-        m = months.setdefault(d["date"][:7], {"month": d["date"][:7], "days": 0, "traded_days": 0, "trades": 0,
+        m = months.setdefault(d["date"][:key_len], {name: d["date"][:key_len], "days": 0, "traded_days": 0, "trades": 0,
                                               "wins": 0, "losses": 0, "winning_days": 0, "losing_days": 0,
                                               "gross": 0.0, "charges": 0.0, "pnl": 0.0, "best_day": None,
                                               "worst_day": None, "max_drawdown": 0.0, "_run": 0.0, "_peak": 0.0,
@@ -2759,7 +2769,7 @@ def monthly_stats(daily: list, basis: str) -> list:
             m["charges"] = None
         m["win_rate"] = round(100.0 * m["wins"] / m["trades"], 1) if m["trades"] else 0.0
         out.append(m)
-    return sorted(out, key=lambda m: m["month"])
+    return sorted(out, key=lambda m: m[name])
 
 
 def compute_performance(days: list, basis: str = "") -> dict:
@@ -2884,7 +2894,7 @@ def compute_performance(days: list, basis: str = "") -> dict:
         "gap_type": sorted(group(traded_days, "gap_type", "pnl"), key=lambda g: -g["count"]),
         "cpr_type": sorted(group(traded_days, "cpr_type", "pnl"), key=lambda g: -g["count"]),
     }
-    return {"kpis": kpis, "daily": daily, "monthly": monthly_stats(daily, basis), "breakdowns": breakdowns,
+    return {"kpis": kpis, "daily": daily, "monthly": monthly_stats(daily, basis), "yearly": yearly_stats(daily, basis), "breakdowns": breakdowns,
             "gave_back": {"peak_points": GAVE_BACK_PEAK_POINTS, "trades": gave_back,
                           "total": round(sum(g["pnl"] for g in gave_back), 2)}}
 

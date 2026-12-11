@@ -81,6 +81,23 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(gross["monthly"][0]["charges"])
         self.assertEqual(webapp.compute_performance([])["monthly"], [])
 
+    def test_yearly_stats(self):
+        days = [
+            {"date": "2025-12-30", "trades": [t(2000, 1900)]},
+            {"date": "2026-01-02", "trades": [t(-3250, -3400)]},
+            {"date": "2026-02-03", "trades": [t(1000, 930), t(-500, -570)]},
+        ]
+        r = webapp.compute_performance(days)
+        y25, y26 = r["yearly"]
+        self.assertEqual((y25["year"], y25["days"], y25["trades"], y25["pnl"], y25["equity"]), ("2025", 1, 1, 1900, 1900))
+        self.assertEqual((y26["year"], y26["days"], y26["trades"], y26["wins"], y26["losses"]), ("2026", 2, 3, 1, 2))
+        self.assertEqual((y26["pnl"], y26["best_day"], y26["worst_day"], y26["max_drawdown"]), (-3040, 360, -3400, -3400))
+        self.assertEqual(y26["equity"], -1140)
+        # a year's figures equal the sum of its months
+        months26 = [m for m in r["monthly"] if m["month"].startswith("2026")]
+        self.assertEqual(round(sum(m["pnl"] for m in months26), 2), y26["pnl"])
+        self.assertEqual(webapp.compute_performance([])["yearly"], [])
+
     def test_net_basis_only_when_every_trade_has_it(self):
         net_days = [{"date": "2026-10-05", "trades": [t(1000, 930), t(-500, -570)]}]
         k = webapp.compute_performance(net_days)["kpis"]

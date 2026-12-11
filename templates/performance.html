@@ -397,6 +397,11 @@
     </div>
 
     <div class="card">
+      <h2 id="yearly-title">Yearly statistics</h2>
+      <div id="yearly-table" class="table-wrap"></div>
+    </div>
+
+    <div class="card">
       <h2 id="monthly-title">Monthly statistics</h2>
       <div id="monthly-table" class="table-wrap"></div>
     </div>
@@ -943,7 +948,7 @@
       lastResult = result;
       const kpis = document.getElementById('kpis');
       const basis = document.getElementById('basis');
-      const ids = ['calendar', 'monthly-table', 'equity', 'drawdown', 'daily', 'daily-table', 'bd-weekday', 'bd-exit_reason', 'bd-gap_type', 'bd-cpr_type',
+      const ids = ['calendar', 'yearly-table', 'monthly-table', 'equity', 'drawdown', 'daily', 'daily-table', 'bd-weekday', 'bd-exit_reason', 'bd-gap_type', 'bd-cpr_type',
         'bd-entry_time', 'bd-peak', 'gave-back', 'rolling', 'bd-trade_number', 'bd-side'];
       if(!result || !result.daily.length){
         kpis.replaceChildren();
@@ -951,6 +956,7 @@
         document.getElementById('cal-title').textContent = 'Monthly calendar';
         document.getElementById('daily-title').textContent = 'Daily results';
         document.getElementById('monthly-title').textContent = 'Monthly statistics';
+        document.getElementById('yearly-title').textContent = 'Yearly statistics';
         dailyTableData = null;
         ids.forEach(id => document.getElementById(id).replaceChildren(el('div', {class: 'empty'}, 'No results for this selection.')));
         return;
@@ -1041,7 +1047,8 @@
           ], gb.trades.concat([{date: `Total (${gb.trades.length})`, entry_time: '', exit_time: '', side: '',
                                 peak_points: NaN, pnl_points: NaN, pnl: gb.total, exit_reason: ''}]))
         : el('div', {class: 'empty'}, 'None in this selection.'));
-      dailyTableData = {daily: result.daily, basis: k.basis, monthly: result.monthly || [], kpis: k};
+      dailyTableData = {daily: result.daily, basis: k.basis, monthly: result.monthly || [], yearly: result.yearly || [], kpis: k};
+      renderYearlyTable();
       renderDailyTable();
     }
 
@@ -1080,20 +1087,13 @@
       ], [...rows].reverse()));
     }
 
-    // ---- Monthly statistics: one row per month, newest first; a row click filters the daily table ----
-    function renderMonthlyTable(){
-      if(!dailyTableData) return;
-      const {daily, basis, monthly, kpis} = dailyTableData;
-      const box = document.getElementById('monthly-table');
-      if(!monthly.length){ box.replaceChildren(el('div', {class: 'empty'}, 'No results for this selection.')); return; }
-      const monthDays = key => daily.filter(d => d.date.startsWith(key + '-'));
-      const label = key => { const [y, m] = key.split('-').map(Number); return `${MONTHS[m - 1].slice(0, 3)} ${y}`; };
+    // ---- Yearly and monthly statistics (newest first). A year click filters the monthly
+    // table to that year; a month click filters the daily results table to that month. ----
+    let monthlyYear = null;   // 'YYYY' filter on the monthly table; null = all months
+    function periodColumns(firstLabel, label, basis){
       const dash = v => v === null || v === undefined ? '—' : fmtRs(v);
-      const positive = monthly.filter(m => m.pnl > 0).length;
-      document.getElementById('monthly-title').textContent =
-        `Monthly statistics — ${monthly.length} month(s), ${positive} positive`;
-      const cols = [
-        {label: 'Month', value: r => r.label || label(r.month)},
+      return [
+        {label: firstLabel, value: r => r.label || label(r.key)},
         {label: 'Days', num: true, value: r => String(r.days)},
         {label: 'Trades', num: true, value: r => String(r.trades)},
         {label: 'Wins', num: true, value: r => String(r.wins)},
@@ -1109,29 +1109,81 @@
         {label: 'Max drawdown', num: true, value: r => fmtRs(r.max_drawdown), sign: r => r.max_drawdown},
         {label: 'Equity (end)', num: true, value: r => fmtRs(r.equity)},
       ];
-      const rows = [...monthly].reverse().map(m => ({...m, ret: returnPct(monthDays(m.month))}));
-      const sum = f => monthly.reduce((s, m) => s + (m[f] || 0), 0);
+    }
+
+    // Table of periods (rows from /api/performance, keyed by keyField), newest first, with a Total row.
+    // maxDrawdown: the footer's figure (whole selection), not the worst single period.
+    function periodTable(periods, keyField, firstLabel, label, basis, daily, maxDrawdown, active, onPick){
+      const days = key => daily.filter(d => d.date.startsWith(key));
+      const rows = [...periods].reverse().map(m => ({...m, key: m[keyField], ret: returnPct(days(m[keyField]))}));
+      const sum = f => periods.reduce((s, m) => s + (m[f] || 0), 0);
       const trades = sum('trades'), wins = sum('wins');
-      const traded = monthly.filter(m => m.best_day !== null);
-      // Footer: totals; max drawdown over the whole period (the KPI), not the worst single month.
+      const traded = periods.filter(m => m.best_day !== null);
       const foot = {label: 'Total', days: sum('days'), trades, wins, losses: sum('losses'),
         win_rate: trades ? 100 * wins / trades : 0, winning_days: sum('winning_days'), losing_days: sum('losing_days'),
-        gross: sum('gross'), charges: basis === 'net' ? sum('charges') : null, pnl: sum('pnl'), ret: returnPct(daily),
+        gross: sum('gross'), charges: basis === 'net' ? sum('charges') : null, pnl: sum('pnl'),
+        ret: returnPct(periods.flatMap(m => days(m[keyField]))),
         best_day: traded.length ? Math.max(...traded.map(m => m.best_day)) : null,
         worst_day: traded.length ? Math.min(...traded.map(m => m.worst_day)) : null,
-        max_drawdown: kpis.max_drawdown, equity: monthly[monthly.length - 1].equity};
-      const tbl = table(cols, rows, foot);
+        max_drawdown: maxDrawdown, equity: periods[periods.length - 1].equity};
+      const tbl = table(periodColumns(firstLabel, label, basis), rows, foot);
       tbl.querySelectorAll('tbody tr').forEach((tr, i) => {
-        const key = rows[i].month;
+        const key = rows[i].key;
         tr.classList.add('clickable');
-        if(key === dailyMonth) tr.classList.add('active');
-        tr.title = `Show ${label(key)} in the daily results`;
-        tr.addEventListener('click', () => {
-          dailyMonth = dailyMonth === key ? null : key;
-          calMonth = key; renderCalendar(daily); renderDailyTable();
-        });
+        if(key === active) tr.classList.add('active');
+        tr.title = `Show ${label(key)} below`;
+        tr.addEventListener('click', () => onPick(key));
       });
-      box.replaceChildren(tbl);
+      return tbl;
+    }
+
+    // Deepest fall from a peak over a run of days (cumulative P&L starting at 0).
+    function maxDrawdownOf(days){
+      let run = 0, peak = 0, dd = 0;
+      days.forEach(d => { run += d.pnl; peak = Math.max(peak, run); dd = Math.min(dd, run - peak); });
+      return dd;
+    }
+
+    function renderYearlyTable(){
+      if(!dailyTableData) return;
+      const {daily, basis, yearly, kpis} = dailyTableData;
+      const box = document.getElementById('yearly-table');
+      if(!yearly.length){ box.replaceChildren(el('div', {class: 'empty'}, 'No results for this selection.')); return; }
+      if(monthlyYear && !yearly.some(y => y.year === monthlyYear)) monthlyYear = null;
+      const positive = yearly.filter(y => y.pnl > 0).length;
+      document.getElementById('yearly-title').textContent =
+        `Yearly statistics — ${yearly.length} year(s), ${positive} positive`;
+      box.replaceChildren(periodTable(yearly, 'year', 'Year', key => key, basis, daily, kpis.max_drawdown, monthlyYear,
+        key => { monthlyYear = monthlyYear === key ? null : key; renderYearlyTable(); renderMonthlyTable(); }));
+    }
+
+    function renderMonthlyTable(){
+      if(!dailyTableData) return;
+      const {daily, basis, monthly, kpis} = dailyTableData;
+      const box = document.getElementById('monthly-table');
+      const title = document.getElementById('monthly-title');
+      const shown = monthlyYear ? monthly.filter(m => m.month.startsWith(monthlyYear + '-')) : monthly;
+      if(!shown.length){
+        title.textContent = 'Monthly statistics';
+        box.replaceChildren(el('div', {class: 'empty'}, 'No results for this selection.'));
+        return;
+      }
+      const label = key => { const [y, m] = key.split('-').map(Number); return `${MONTHS[m - 1].slice(0, 3)} ${y}`; };
+      const positive = shown.filter(m => m.pnl > 0).length;
+      const text = `Monthly statistics — ${monthlyYear ? monthlyYear + ': ' : ''}${shown.length} month(s), ${positive} positive`;
+      if(monthlyYear){
+        const all = el('button', {type: 'button', style: 'float:right'}, 'Show all months');
+        all.addEventListener('click', () => { monthlyYear = null; renderYearlyTable(); renderMonthlyTable(); });
+        title.replaceChildren(text, all);
+      } else {
+        title.replaceChildren(text);
+      }
+      // Footer drawdown: over the whole selection, or over the picked year's days.
+      const maxDd = monthlyYear ? maxDrawdownOf(daily.filter(d => d.date.startsWith(monthlyYear + '-'))) : kpis.max_drawdown;
+      box.replaceChildren(periodTable(shown, 'month', 'Month', label, basis, daily, maxDd, dailyMonth, key => {
+        dailyMonth = dailyMonth === key ? null : key;
+        calMonth = key; renderCalendar(daily); renderDailyTable();
+      }));
     }
 
     // ---- Compare view: v28 vs v30 on the same source and date range ----
