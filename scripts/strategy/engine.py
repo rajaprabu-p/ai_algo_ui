@@ -213,10 +213,10 @@ TRAILING_PROFIT_STAGE2_TIME = "10:30"  # HH:MM (IST); at or after this time, swi
 # that reverses inside the minute cannot lock a rung); False = intra-minute highs / live ticks.
 TRAIL_ON_CLOSE = bool(getattr(_VARIANT, "TRAIL_ON_CLOSE", False))
 # Per variant: once the trade's HIGH (intra-minute high / live tick, not the close) reaches
-# EARLY_LOCK_TRIGGER points, the stop moves to entry + EARLY_LOCK_POINTS. 0 = off.
+# a step's trigger points, the stop moves to entry + its lock points. Steps are
+# [(trigger, lock), ...], e.g. [(20, 0), (25, 5)]; [] = off.
 # Independent of the ladder, which keeps following TRAIL_ON_CLOSE. See early_lock_stop().
-EARLY_LOCK_TRIGGER = float(getattr(_VARIANT, "EARLY_LOCK_TRIGGER", 0) or 0)
-EARLY_LOCK_POINTS = float(getattr(_VARIANT, "EARLY_LOCK_POINTS", 0) or 0)
+EARLY_LOCK_STEPS = [(float(t), float(p)) for t, p in (getattr(_VARIANT, "EARLY_LOCK_STEPS", None) or [])]
 ENABLE_MFE_EXIT = bool(EDITABLE_CONFIG["ENABLE_MFE_EXIT"])
 MFE_MIN_POINTS = 10.0
 MFE_EXIT_AFTER_MINUTES = 10
@@ -649,18 +649,21 @@ def get_trailing_stop_for_profit(entry_price: float, pnl_points: float, current_
 
 
 def early_lock_stop(entry_price: float, high_price, current_stop: float) -> float:
-    """The stop after the variant's early lock: entry + EARLY_LOCK_POINTS once the trade's
-    high is EARLY_LOCK_TRIGGER points above entry, else current_stop (never lowered).
+    """The stop after the variant's early lock: entry + the highest lock among the
+    EARLY_LOCK_STEPS whose trigger the trade's high has reached, else current_stop
+    (never lowered).
 
     Same rule in the backtest/rebuild loop (candle high; applies from the next candle),
-    the paper tick path and the live broker stop (live high). Off when the trigger is 0.
+    the paper tick path and the live broker stop (live high). Off when there are no steps.
     """
     entry = safe_float(entry_price, 0.0)
-    if EARLY_LOCK_TRIGGER <= 0 or entry <= 0:
+    if entry <= 0:
         return current_stop
-    if safe_float(high_price, 0.0) - entry >= EARLY_LOCK_TRIGGER - 1e-9:
-        return max(safe_float(current_stop, 0.0), round_to_tick(entry + EARLY_LOCK_POINTS, OPTION_TICK_SIZE))
-    return current_stop
+    peak = safe_float(high_price, 0.0) - entry
+    reached = [lock for trigger, lock in EARLY_LOCK_STEPS if trigger > 0 and peak >= trigger - 1e-9]
+    if not reached:
+        return current_stop
+    return max(safe_float(current_stop, 0.0), round_to_tick(entry + max(reached), OPTION_TICK_SIZE))
 
 
 def get_trailing_profit_status(pnl_points: float, current_time=None, stage1_triggered: bool = False) -> str:
@@ -2539,8 +2542,9 @@ def trailing_exit_step(entry_price, stop_price, exit_time=None) -> str:
         for trigger, lock in ladder or []:
             if abs(locked - float(lock)) <= OPTION_TICK_SIZE + 1e-9:
                 return f"{name} {float(trigger):g}->{float(lock):g}"
-    if EARLY_LOCK_TRIGGER > 0 and abs(locked - EARLY_LOCK_POINTS) <= OPTION_TICK_SIZE + 1e-9:
-        return f"early lock {EARLY_LOCK_TRIGGER:g}->{EARLY_LOCK_POINTS:g}"
+    for trigger, lock in EARLY_LOCK_STEPS:
+        if abs(locked - lock) <= OPTION_TICK_SIZE + 1e-9:
+            return f"early lock {trigger:g}->{lock:g}"
     return f"locked {locked:+.2f}"
 
 

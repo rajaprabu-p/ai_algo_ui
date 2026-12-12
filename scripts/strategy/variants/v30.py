@@ -26,10 +26,12 @@ EARLY_ENTRY_BEFORE = "09:30"
 # same max drawdown; v28 (coarser ladder) was worse with it, so v28 keeps highs.
 TRAIL_ON_CLOSE = True
 
-# Breakeven lock (11 Dec 2026): once the trade's intra-minute HIGH reaches +25, the stop moves
-# to the entry price (the ladder above still follows candle closes). For a +25 spike that
-# reverses inside the minute and then falls to the stop loss (4 Dec, 11 Dec: -25 -> 0).
-# Kite 7 Oct-11 Dec: +3,489 (3 days better, none worse). Vendor 2024-Dec 2026: -12.2k
-# (2024 -17.3k; Jul-Dec 2026 +10.5k), so watch it in paper. 0 trigger = off.
-EARLY_LOCK_TRIGGER = 25
-EARLY_LOCK_POINTS = 0
+# Early lock steps [(high reaches, lock), ...] in points from entry: an intra-minute HIGH of +25
+# moves the stop to the entry price (the ladder above still follows candle closes). [] = off.
+# Tested 12 Dec 2026 with score 6 before 09:30 and the 11:00 cutoff, net of charges:
+#                       vendor Jan 2024-Nov 2026   Kite 7 Oct-4 Dec 2026
+#   [(25, 0)]                  -44.8k                     39.0k
+#   [(25, 5)]                  -51.9k                     38.8k
+#   [(20, 0), (25, 5)]         -53.9k                     28.8k
+#   [] and no score 6 rule     -21.5k                     28.8k
+EARLY_LOCK_STEPS = [(25, 0)]
