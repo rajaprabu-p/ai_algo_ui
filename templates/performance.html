@@ -334,6 +334,9 @@
     <label class="single-only">Settings
       <select id="settings"></select>
     </label>
+    <label id="delete-ctl" hidden>&nbsp;
+      <button type="button" id="delete-results" title="Remove the selected backtest results from this page">Delete results…</button>
+    </label>
     <label class="compare-only" hidden>v28 settings
       <select id="settings-v28" class="cmp-settings"></select>
     </label>
@@ -850,6 +853,38 @@
       sel.replaceChildren(...items);
     }
 
+    // Delete: backtest results in the One strategy view only (paper / live are the trading record).
+    const selectedGroup = () => groups.find(g => g.source === 'backtest' && document.getElementById('source').value === 'backtest'
+      && g.variant === document.getElementById('variant').value && g.settings === document.getElementById('settings').value);
+    function syncDelete(){
+      document.getElementById('delete-ctl').hidden = view !== 'single' || !selectedGroup();
+    }
+    async function deleteResults(){
+      const g = selectedGroup();
+      if(!g) return;
+      if(!confirm(`Delete these backtest results?\n\n${g.variant} · ${g.settings}\n${g.days} day(s), ${g.first} to ${g.last}\n\n` +
+        'All of its days are removed from this page, not only the dates shown. ' +
+        'The files are kept in logs/deleted_results, so they can be moved back.')) return;
+      const btn = document.getElementById('delete-results');
+      btn.disabled = true;
+      let j;
+      try {
+        const r = await fetch('/api/performance/delete', {method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({source: g.source, variant: g.variant, settings: g.settings})});
+        if(r.status === 401){ location.href = '/login'; return; }
+        j = await r.json();
+      } catch(error) {
+        alert('Could not delete the results: ' + error.message);
+        return;
+      } finally {
+        btn.disabled = false;
+      }
+      if(j.failed && j.failed.length) alert(`Deleted ${j.moved} file(s); ${j.failed.length} could not be moved (open in Excel?):\n` +
+        j.failed.slice(0, 5).map(f => f.file).join('\n'));
+      else if(!j.ok) alert(j.msg || 'Could not delete the results.');
+      load();   // a deleted group is gone from the list: the server picks the default one
+    }
+
     function presetDates(){
       if(preset === 'all') return ['', ''];
       const to = new Date(), from = new Date();
@@ -889,6 +924,7 @@
 
     async function load(keepSettings = true){
       await loadView(keepSettings);
+      syncDelete();
       saveFilters();
     }
 
@@ -1633,6 +1669,7 @@
     }));
     ['source', 'variant'].forEach(id => document.getElementById(id).addEventListener('change', () => load(false)));
     document.getElementById('settings').addEventListener('change', () => load());
+    document.getElementById('delete-results').addEventListener('click', deleteResults);
     let resizeTimer;
     window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => load(), 200); });
     let savedView = 'single';

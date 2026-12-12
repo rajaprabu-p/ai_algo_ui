@@ -3,9 +3,13 @@
     venv\\Scripts\\python.exe -m unittest discover -s scripts\\tests -p "test_performance.py" -v
 """
 
+import os
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -544,6 +548,70 @@ class CompareSettingsTests(unittest.TestCase):
         finally:
             webapp._PERF_CACHE.clear()
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class DeleteResultsTests(unittest.TestCase):
+    KEEP = ["backtest_12112026_v30_vendor_base2.xlsx", "backtest_12112026_v28_vendor_base.xlsx",
+            "backtest_12112026_mtf5min_sl25_v30_csv.xlsx", "papertrade_12112026_093200_vendor_base_v30.xlsx",
+            "livetrade_12112026_093200_vendor_base_v30.xlsx", "strategy_v30.log"]
+    GROUP = ["backtest_12112026_v30_vendor_base.xlsx", "backtest_13112026_v30_vendor_base.xlsx"]
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        for name in self.KEEP + self.GROUP:
+            path = Path(self.tmp) / name
+            path.write_bytes(b"x")
+            os.utime(path, (1_700_000_000, 1_700_000_000))
+        patcher = mock.patch.object(webapp, "LOGS_DIR", self.tmp)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.user = webapp.app.test_client()
+        with self.user.session_transaction() as s:
+            s["logged_in"] = True
+
+    def files(self):
+        return sorted(p.name for p in Path(self.tmp).iterdir() if p.is_file())
+
+    def post(self, client=None, **body):
+        return (client or self.user).post("/api/performance/delete", json={"source": "backtest", "variant": "v30",
+                                                                          "settings": "vendor_base", **body})
+
+    def test_moves_only_the_selected_group(self):
+        r = self.post()
+        j = r.get_json()
+        self.assertEqual((r.status_code, j["ok"], j["moved"], j["failed"]), (200, True, 2, []))
+        self.assertEqual(self.files(), sorted(self.KEEP))
+        self.assertEqual(sorted(os.listdir(j["folder"])), self.GROUP)   # recoverable
+        self.assertTrue(Path(j["folder"]).is_relative_to(Path(self.tmp) / "deleted_results"))
+        self.assertNotIn("vendor_base", [g["settings"] for g in webapp.performance_groups(self.tmp)
+                                         if g["source"] == "backtest" and g["variant"] == "v30"])
+        self.assertEqual(self.post().status_code, 409)   # nothing left
+
+    def test_refuses_paper_live_unknown_and_anonymous(self):
+        for body in ({"source": "paper"}, {"source": "live"}, {"source": ""}, {"settings": ""}, {"variant": ""}):
+            self.assertEqual(self.post(**body).status_code, 400)
+        for body in ({"settings": "__all__"}, {"settings": "../x"}, {"variant": "v99"}):
+            self.assertEqual(self.post(**body).status_code, 409)
+        self.assertEqual(self.user.post("/api/performance/delete", json=["x"]).status_code, 400)
+        self.assertEqual(self.user.get("/api/performance/delete").status_code, 405)
+        self.assertEqual(self.post(client=webapp.app.test_client()).status_code, 401)
+        self.assertEqual(self.files(), sorted(self.KEEP + self.GROUP))
+
+    def test_nothing_moved_while_the_run_is_still_writing(self):
+        os.utime(Path(self.tmp) / self.GROUP[1])
+        r = self.post()
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("last 2 minutes", r.get_json()["msg"])
+        self.assertEqual(self.files(), sorted(self.KEEP + self.GROUP))
+
+    def test_folder_name_is_safe_for_odd_settings(self):
+        name = "backtest_12112026_mtf5min_max2_sl25_v28_csv.xlsx"
+        (Path(self.tmp) / name).write_bytes(b"x")
+        os.utime(Path(self.tmp) / name, (1_700_000_000, 1_700_000_000))
+        j = self.post(variant="v28", settings="mtf5min_max2_sl25 (csv)").get_json()
+        self.assertEqual(j["moved"], 1)
+        self.assertRegex(os.path.basename(j["folder"]), r"^\d{8}_\d{6}_v28_mtf5min_max2_sl25_csv_?$")
 
 
 class RouteTests(unittest.TestCase):

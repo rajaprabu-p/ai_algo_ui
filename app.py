@@ -3103,6 +3103,63 @@ def compare_settings_days(a_days: list, b_days: list) -> dict:
     }
 
 
+DELETED_RESULTS_DIRNAME = "deleted_results"   # logs/deleted_results/: not listed anywhere, files can be moved back
+
+
+def delete_backtest_group(log_dir: str, variant: str, settings: str, now: float = None) -> dict:
+    """Remove one backtest settings group from the Performance page.
+
+    Its files are moved to <log_dir>/deleted_results/<time>_<variant>_<settings>/, so a
+    mistake can be undone by moving them back. Backtests only: paper and live files are
+    the trading record. Nothing is moved while any of the files was written in the last
+    LOG_BUSY_SECONDS (the run may still be saving days).
+    Returns {"moved": n, "failed": [{"file", "msg"}], "folder": path} or {"error": msg}.
+    """
+    now = time.time() if now is None else now
+    names = []
+    for name in sorted(os.listdir(log_dir)):
+        info = classify_result_file(name)
+        if info and (info["source"], info["variant"], info["settings"]) == ("backtest", variant, settings):
+            names.append(name)
+    if not names:
+        return {"error": "No backtest results with these settings"}
+    if any(now - os.path.getmtime(os.path.join(log_dir, n)) < LOG_BUSY_SECONDS for n in names):
+        return {"error": "These results were written in the last 2 minutes (backtest still running?). Try again shortly."}
+    label = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{variant}_{settings}").strip("._")[:80]
+    stamp = datetime.fromtimestamp(now, IST).strftime("%Y%m%d_%H%M%S")
+    folder = os.path.join(log_dir, DELETED_RESULTS_DIRNAME, f"{stamp}_{label}")
+    os.makedirs(folder, exist_ok=True)
+    moved, failed = 0, []
+    for name in names:
+        src, dst = os.path.join(log_dir, name), os.path.join(folder, name)
+        try:
+            if os.path.exists(dst):
+                raise OSError("already in the deleted folder")
+            shutil.move(src, dst)
+            _PERF_CACHE.pop(src, None)
+            moved += 1
+        except OSError as e:   # e.g. the workbook is open in Excel
+            failed.append({"file": name, "msg": str(e)})
+    return {"moved": moved, "failed": failed, "folder": folder}
+
+
+@app.route("/api/performance/delete", methods=["POST"])
+def api_performance_delete():
+    if not session.get("logged_in"):
+        return jsonify({"ok": False, "msg": "Unauthorized"}), 401
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    if data.get("source") != "backtest":
+        return jsonify({"ok": False, "msg": "Only backtest results can be deleted here"}), 400
+    variant, settings = str(data.get("variant") or ""), str(data.get("settings") or "")
+    if not variant or not settings or not os.path.isdir(LOGS_DIR):
+        return jsonify({"ok": False, "msg": "Choose a strategy and settings"}), 400
+    result = delete_backtest_group(LOGS_DIR, variant, settings)
+    if result.get("error"):
+        return jsonify({"ok": False, "msg": result["error"]}), 409
+    return jsonify({"ok": not result["failed"], **result})
+
+
 @app.route("/api/performance/compare-settings")
 def api_performance_compare_settings():
     """One strategy and source, two settings groups (e.g. with and without the MFE exit)."""
